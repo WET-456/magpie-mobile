@@ -17,3 +17,10 @@
 /.amp/portals/*
 /internal/helperexe/helper.bin
 /internal/helperexe/helper.sum
+/android/app/src/*/jniLibs/**/*.so
+/android/.gradle/
+/android/.cache/
+/android/local.properties
+/android/build/
+/android/app/build/
+/android/.kotlin/

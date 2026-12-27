@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Magpie</string>
+    <string name="notif_channel_gateway">Magpie Gateway</string>
+    <string name="notif_channel_gateway_desc">Keeps the local AI gateway running in the background</string>
+</resources>

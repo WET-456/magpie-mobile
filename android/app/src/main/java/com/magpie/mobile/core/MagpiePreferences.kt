@@ -1,0 +1,136 @@
+package com.magpie.mobile.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.security.SecureRandom
+
+class MagpiePreferences(context: Context) {
+    private val sp: SharedPreferences =
+        context.applicationContext.getSharedPreferences("magpie_mobile_prefs", Context.MODE_PRIVATE)
+
+    private val _themeMode = MutableStateFlow(readThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _language = MutableStateFlow(sp.getString(KEY_LANG, "zh") ?: "zh")
+    val language: StateFlow<String> = _language.asStateFlow()
+
+    private val _runMode = MutableStateFlow(readRunMode())
+    val runMode: StateFlow<RunMode> = _runMode.asStateFlow()
+
+    var webKey: String
+        get() {
+            val existing = sp.getString(KEY_WEB_KEY, null)
+            if (!existing.isNullOrBlank() && existing.length >= 16) return existing
+            val bytes = ByteArray(16)
+            SecureRandom().nextBytes(bytes)
+            val generated = bytes.joinToString("") { "%02x".format(it) }
+            sp.edit().putString(KEY_WEB_KEY, generated).apply()
+            return generated
+        }
+        set(value) {
+            sp.edit().putString(KEY_WEB_KEY, value).apply()
+        }
+
+    var gatewayPort: Int
+        get() = sp.getInt(KEY_GATEWAY_PORT, 3425).coerceIn(1024, 65535)
+        set(value) {
+            sp.edit().putInt(KEY_GATEWAY_PORT, value.coerceIn(1024, 65535)).apply()
+        }
+
+    var webPort: Int
+        get() = sp.getInt(KEY_WEB_PORT, 3430).coerceIn(1024, 65535)
+        set(value) {
+            sp.edit().putInt(KEY_WEB_PORT, value.coerceIn(1024, 65535)).apply()
+        }
+
+    var remoteUrl: String
+        get() = sp.getString(KEY_REMOTE_URL, "") ?: ""
+        set(value) {
+            sp.edit().putString(KEY_REMOTE_URL, value.trim().trimEnd('/')).apply()
+        }
+
+    var remoteKey: String
+        get() = sp.getString(KEY_REMOTE_KEY, "") ?: ""
+        set(value) {
+            sp.edit().putString(KEY_REMOTE_KEY, value.trim()).apply()
+        }
+
+    var keepWakeLock: Boolean
+        get() = sp.getBoolean(KEY_WAKE_LOCK, true)
+        set(value) {
+            sp.edit().putBoolean(KEY_WAKE_LOCK, value).apply()
+        }
+
+    var autoStartOnBoot: Boolean
+        get() = sp.getBoolean(KEY_AUTO_START_BOOT, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_AUTO_START_BOOT, value).apply()
+        }
+
+    fun setThemeMode(mode: ThemeMode) {
+        sp.edit().putString(KEY_THEME, mode.name).apply()
+        _themeMode.value = mode
+    }
+
+    fun setLanguage(lang: String) {
+        val norm = if (lang == "en") "en" else "zh"
+        sp.edit().putString(KEY_LANG, norm).apply()
+        _language.value = norm
+    }
+
+    fun setRunMode(mode: RunMode) {
+        sp.edit().putString(KEY_RUN_MODE, mode.name).apply()
+        _runMode.value = mode
+    }
+
+    fun agentCallerKeyId(agentId: String): String =
+        sp.getString("agent_key_id_$agentId", "") ?: ""
+
+    fun agentCallerKeySecret(agentId: String): String =
+        sp.getString("agent_key_secret_$agentId", "") ?: ""
+
+    fun setAgentCallerKey(agentId: String, keyId: String, secret: String) {
+        sp.edit()
+            .putString("agent_key_id_$agentId", keyId)
+            .putString("agent_key_secret_$agentId", secret)
+            .apply()
+    }
+
+    fun agentSelectedModel(agentId: String): String =
+        sp.getString("agent_model_$agentId", "") ?: ""
+
+    fun setAgentSelectedModel(agentId: String, model: String) {
+        sp.edit().putString("agent_model_$agentId", model).apply()
+    }
+
+    fun isAgentEnabled(agentId: String): Boolean =
+        sp.getBoolean("agent_enabled_$agentId", false)
+
+    fun setAgentEnabled(agentId: String, enabled: Boolean) {
+        sp.edit().putBoolean("agent_enabled_$agentId", enabled).apply()
+    }
+
+    private fun readThemeMode(): ThemeMode =
+        runCatching { ThemeMode.valueOf(sp.getString(KEY_THEME, ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name) }
+            .getOrDefault(ThemeMode.SYSTEM)
+
+    private fun readRunMode(): RunMode =
+        runCatching { RunMode.valueOf(sp.getString(KEY_RUN_MODE, RunMode.LOCAL.name) ?: RunMode.LOCAL.name) }
+            .getOrDefault(RunMode.LOCAL)
+
+    companion object {
+        private const val KEY_WEB_KEY = "web_key"
+        private const val KEY_GATEWAY_PORT = "gateway_port"
+        private const val KEY_WEB_PORT = "web_port"
+        private const val KEY_RUN_MODE = "run_mode"
+        private const val KEY_REMOTE_URL = "remote_url"
+        private const val KEY_REMOTE_KEY = "remote_key"
+        private const val KEY_THEME = "theme_mode"
+        private const val KEY_LANG = "language"
+        private const val KEY_WAKE_LOCK = "keep_wake_lock"
+        private const val KEY_AUTO_START_BOOT = "auto_start_boot"
+    }
+}

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1854,18 +1855,32 @@ var (
 	restEvery = 5 * time.Minute
 )
 
-// heavyBound is the host's memory bound, in MiB: heavyMB, or half of what
-// magpie's processes may use when that is less (a container's limit,
-// proc.MemLimit), heavyFloorMB at least. heavyMB alone is the whole of a
-// 512 MiB container, so a host growing in one was ended by the kernel's
-// OOM killer, magpie with it, before it was ever replaced (precis1onz on
-// X). Half leaves the other half to magpie and the Claude Code it runs.
+func init() {
+	if runtime.GOOS == "android" {
+		heavyMB = 256
+		restQuiet = 15 * time.Second
+	}
+}
+
+// heavyBound is the host's memory bound, in MiB: MAGPIE_BUN_HEAVY_MB when set
+// to a positive integer, else heavyMB, or half of what magpie's processes may
+// use when that is less (a container's limit, proc.MemLimit), heavyFloorMB at
+// least. heavyMB alone is the whole of a 512 MiB container, so a host growing
+// in one was ended by the kernel's OOM killer, magpie with it, before it was
+// ever replaced (precis1onz on X). Half leaves the other half to magpie and
+// the Claude Code it runs.
 func heavyBound() int {
+	base := heavyMB
+	if raw := strings.TrimSpace(os.Getenv("MAGPIE_BUN_HEAVY_MB")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			return max(v, heavyFloorMB)
+		}
+	}
 	limit, _ := heavyMemLimit()
 	if limit <= 0 {
-		return heavyMB
+		return base
 	}
-	return min(heavyMB, max(int(limit>>21), heavyFloorMB))
+	return min(base, max(int(limit>>21), heavyFloorMB))
 }
 
 // heavyFloorMB is the least heavyBound gives: a host with a few plugins

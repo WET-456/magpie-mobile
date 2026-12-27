@@ -221,3 +221,24 @@ func TestResolvedKeepsUnresolvablePath(t *testing.T) {
 		t.Fatalf("resolved(%q) = %q, want %q", real, got, want)
 	}
 }
+
+func TestPackagedOnAndroidAPK(t *testing.T) {
+	root := t.TempDir()
+	for _, exe := range []string{
+		"/data/app/~~abc123==/com.magpie.mobile-xyz==/lib/arm64/libmagpie.so",
+		"/mnt/expand/vol1/app/com.magpie.mobile/lib/x86_64/libmagpie.so",
+	} {
+		p := packagedIn(root, "android", exe)
+		if p == nil || p.Manager != "android" || p.Name() != "Android APK" {
+			t.Fatalf("%s: got %+v, want android/Android APK", exe, p)
+		}
+	}
+	t.Setenv("MAGPIE_ANDROID_APP", "")
+	if p := packagedIn(root, "android", "/data/data/com.termux/files/usr/bin/magpie"); p != nil {
+		t.Fatalf("termux path without env: got %+v, want nil", p)
+	}
+	t.Setenv("MAGPIE_ANDROID_APP", "1")
+	if p := packagedIn(root, "android", "/data/data/com.termux/files/usr/bin/magpie"); p == nil || p.Manager != "android" {
+		t.Fatalf("android with MAGPIE_ANDROID_APP=1: got %+v, want android", p)
+	}
+}

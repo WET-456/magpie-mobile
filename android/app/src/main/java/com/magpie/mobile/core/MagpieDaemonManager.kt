@@ -1,0 +1,320 @@
+package com.magpie.mobile.core
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.util.Log
+import com.magpie.mobile.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+class MagpieDaemonManager(
+    private val context: Context,
+    private val prefs: MagpiePreferences,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    private val logRing = ArrayDeque<String>(MAX_LOG_LINES)
+
+    private val _status = MutableStateFlow(
+        DaemonStatus(
+            phase = DaemonPhase.STOPPED,
+            gatewayUrl = localGatewayUrl(),
+            webUrl = localWebUrl(),
+            webPort = prefs.webPort,
+            webKey = prefs.webKey,
+            hasBun = hasBundledBun(),
+            isRemote = prefs.runMode.value == RunMode.REMOTE,
+        )
+    )
+    val status: StateFlow<DaemonStatus> = _status.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+
+    private var process: Process? = null
+    private var monitorJob: Job? = null
+    private var stopRequested = false
+    private var restartAttempt = 0
+
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .build()
+
+    fun hasBundledBun(): Boolean {
+        if (!BuildConfig.HAS_BUN) return false
+        val bun = File(context.applicationInfo.nativeLibraryDir, "libmagpie_bun.so")
+        return bun.exists() && bun.canExecute()
+    }
+
+    fun localGatewayUrl(): String = "http://127.0.0.1:${prefs.gatewayPort}"
+    fun localWebUrl(): String = "http://127.0.0.1:${prefs.webPort}"
+
+    fun activeWebUrl(): String =
+        if (prefs.runMode.value == RunMode.REMOTE && prefs.remoteUrl.isNotBlank()) prefs.remoteUrl else localWebUrl()
+
+    fun activeWebPort(): Int {
+        if (prefs.runMode.value == RunMode.REMOTE && prefs.remoteUrl.isNotBlank()) {
+            return runCatching { java.net.URI(prefs.remoteUrl).port }
+                .getOrNull()
+                ?.takeIf { it > 0 }
+                ?: if (prefs.remoteUrl.startsWith("https://")) 443 else 80
+        }
+        return prefs.webPort
+    }
+
+    fun activeWebKey(): String =
+        if (prefs.runMode.value == RunMode.REMOTE && prefs.remoteUrl.isNotBlank()) prefs.remoteKey else prefs.webKey
+
+    fun startIfNeeded() {
+        if (prefs.runMode.value == RunMode.REMOTE) {
+            stop()
+            _status.value = DaemonStatus(
+                phase = DaemonPhase.RUNNING,
+                gatewayUrl = prefs.remoteUrl,
+                webUrl = prefs.remoteUrl,
+                webPort = activeWebPort(),
+                webKey = prefs.remoteKey,
+                hasBun = false,
+                isRemote = true,
+            )
+            return
+        }
+        synchronized(lock) {
+            if (process?.isAlive == true || monitorJob?.isActive == true) return
+            stopRequested = false
+            restartAttempt = 0
+            monitorJob = scope.launch { runLoop() }
+        }
+    }
+
+    fun restart() {
+        appendLog("[android] restarting Magpie daemon...")
+        stop()
+        startIfNeeded()
+    }
+
+    fun stop() {
+        val toKill: Process?
+        synchronized(lock) {
+            stopRequested = true
+            monitorJob?.cancel()
+            monitorJob = null
+            toKill = process
+            process = null
+        }
+        runCatching {
+            toKill?.destroy()
+            if (toKill?.waitFor(2, TimeUnit.SECONDS) == false) {
+                toKill.destroyForcibly()
+            }
+        }
+        _status.value = _status.value.copy(
+            phase = DaemonPhase.STOPPED,
+            error = null,
+        )
+    }
+
+    fun clearLogs() {
+        synchronized(logRing) {
+            logRing.clear()
+            _logs.value = emptyList()
+        }
+    }
+
+    fun appendLog(line: String) {
+        Log.d(TAG, line)
+        synchronized(logRing) {
+            if (logRing.size >= MAX_LOG_LINES) logRing.removeFirst()
+            logRing.addLast(line)
+            _logs.value = logRing.toList()
+        }
+    }
+
+    private suspend fun runLoop() {
+        while (scope.isActive && !stopRequested) {
+            val gwPort = prefs.gatewayPort
+            val webPort = prefs.webPort
+            val webKey = prefs.webKey
+            val gwUrl = "http://127.0.0.1:$gwPort"
+            val webUrl = "http://127.0.0.1:$webPort"
+            val bunFile = File(context.applicationInfo.nativeLibraryDir, "libmagpie_bun.so")
+            val bunEnabled = BuildConfig.HAS_BUN && bunFile.exists()
+
+            _status.value = DaemonStatus(
+                phase = DaemonPhase.STARTING,
+                gatewayUrl = gwUrl,
+                webUrl = webUrl,
+                webPort = webPort,
+                webKey = webKey,
+                hasBun = bunEnabled,
+                isRemote = false,
+            )
+
+            val coreBin = File(context.applicationInfo.nativeLibraryDir, "libmagpie.so")
+            if (!coreBin.exists()) {
+                val msg = "Core binary missing: ${coreBin.absolutePath}"
+                appendLog("[android] ERROR: $msg")
+                _status.value = _status.value.copy(phase = DaemonPhase.ERROR, error = msg)
+                return
+            }
+
+            val proc = try {
+                startProcess(coreBin, bunFile, bunEnabled, webPort, webKey)
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                appendLog("[android] ERROR starting libmagpie.so: $msg")
+                _status.value = _status.value.copy(phase = DaemonPhase.ERROR, error = msg)
+                delay(backoffMs())
+                continue
+            }
+
+            synchronized(lock) { process = proc }
+
+            val stdoutJob = scope.launch {
+                runCatching {
+                    BufferedReader(InputStreamReader(proc.inputStream)).useLines { lines ->
+                        lines.forEach { appendLog(it) }
+                    }
+                }
+            }
+
+            val ready = waitUntilReady(webUrl, webPort, webKey, proc)
+            if (ready) {
+                restartAttempt = 0
+                _status.value = _status.value.copy(
+                    phase = DaemonPhase.RUNNING,
+                    error = null,
+                    startedAtMillis = System.currentTimeMillis(),
+                )
+                appendLog("[android] gateway ready at $gwUrl (web=$webUrl, bun=${if (bunEnabled) "bundled" else "none"})")
+            }
+
+            val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+            stdoutJob.cancel()
+            synchronized(lock) {
+                if (process === proc) process = null
+            }
+
+            if (stopRequested) break
+
+            val err = "Core exited with code $exitCode"
+            appendLog("[android] $err")
+            _status.value = _status.value.copy(phase = DaemonPhase.ERROR, error = err)
+            val wait = backoffMs()
+            appendLog("[android] retrying in ${wait / 1000}s...")
+            delay(wait)
+        }
+    }
+
+    private fun startProcess(
+        coreBin: File,
+        bunFile: File,
+        bunEnabled: Boolean,
+        webPort: Int,
+        webKey: String,
+    ): Process {
+        val homeDir = File(context.filesDir, "home").apply { mkdirs() }
+        val configDir = File(context.filesDir, "config").apply { mkdirs() }
+        val stateDir = File(context.filesDir, "state").apply { mkdirs() }
+        val cacheDir = File(context.cacheDir, "magpie").apply { mkdirs() }
+        val tmpDir = File(context.cacheDir, "tmp").apply { mkdirs() }
+
+        val pb = ProcessBuilder(
+            coreBin.absolutePath,
+            "serve",
+            "--web=127.0.0.1:$webPort",
+        )
+        pb.directory(homeDir)
+        pb.redirectErrorStream(true)
+
+        val env = pb.environment()
+        env["HOME"] = homeDir.absolutePath
+        env["XDG_CONFIG_HOME"] = configDir.absolutePath
+        env["XDG_DATA_HOME"] = File(context.filesDir, "data").apply { mkdirs() }.absolutePath
+        env["XDG_CACHE_HOME"] = cacheDir.absolutePath
+        env["XDG_STATE_HOME"] = stateDir.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        // Go core's settings.json owns gateway port and LAN binding (default 127.0.0.1:3425)
+        // so POST /api/settings/port and POST /api/settings/lan work live without MAGPIE_ADDR overriding them.
+        env.remove("MAGPIE_ADDR")
+        env["MAGPIE_WEB_KEY"] = webKey
+        env["MAGPIE_ANDROID_APP"] = "1"
+        env["BROWSER"] = "none"
+        env["GOMEMLIMIT"] = "192MiB"
+        env["MAGPIE_BUN_HEAVY_MB"] = "220"
+        env["MAGPIE_BUN"] = if (bunEnabled) bunFile.absolutePath else "none"
+
+        val caPath = AndroidCaExporter.ensureBundle(context)
+        if (!caPath.isNullOrBlank()) {
+            env["SSL_CERT_FILE"] = caPath
+            env["NODE_EXTRA_CA_CERTS"] = caPath
+        }
+
+        // Propagate Android Wi-Fi/VPN system HTTP proxy if configured.
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val proxy = cm?.defaultProxy
+        if (proxy != null && !proxy.host.isNullOrBlank() && proxy.port > 0) {
+            val proxyUrl = "http://${proxy.host}:${proxy.port}"
+            env["HTTP_PROXY"] = proxyUrl
+            env["HTTPS_PROXY"] = proxyUrl
+            env["http_proxy"] = proxyUrl
+            env["https_proxy"] = proxyUrl
+            env["NO_PROXY"] = "127.0.0.1,localhost"
+            env["no_proxy"] = "127.0.0.1,localhost"
+            appendLog("[android] using system proxy $proxyUrl")
+        }
+
+        appendLog("[android] launching ${coreBin.name} serve --web=127.0.0.1:$webPort (MAGPIE_BUN=${env["MAGPIE_BUN"]})")
+        return pb.start()
+    }
+
+    private suspend fun waitUntilReady(webUrl: String, webPort: Int, webKey: String, proc: Process): Boolean {
+        val cookie = "magpie_web_$webPort=$webKey"
+        repeat(60) {
+            if (!proc.isAlive || stopRequested) return false
+            try {
+                val req = Request.Builder()
+                    .url("$webUrl/api/settings")
+                    .header("Cookie", cookie)
+                    .get()
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        return true
+                    }
+                }
+            } catch (_: Exception) {
+                // Still booting
+            }
+            delay(250)
+        }
+        return false
+    }
+
+    private fun backoffMs(): Long {
+        val steps = longArrayOf(1000L, 2000L, 5000L, 10000L, 20000L)
+        val idx = restartAttempt.coerceAtMost(steps.lastIndex)
+        restartAttempt++
+        return steps[idx]
+    }
+
+    companion object {
+        private const val TAG = "MagpieDaemon"
+        private const val MAX_LOG_LINES = 300
+    }
+}

@@ -115,3 +115,28 @@ func TestHeavyBoundFitsTheContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestHeavyBoundEnvOverride(t *testing.T) {
+	was := heavyMemLimit
+	t.Cleanup(func() { heavyMemLimit = was })
+	heavyMemLimit = func() (int64, string) { return 0, "" }
+
+	t.Run("valid override", func(t *testing.T) {
+		t.Setenv("MAGPIE_BUN_HEAVY_MB", "220")
+		if got := heavyBound(); got != 220 {
+			t.Fatalf("heavyBound() = %d, want 220", got)
+		}
+	})
+	t.Run("clamped to floor", func(t *testing.T) {
+		t.Setenv("MAGPIE_BUN_HEAVY_MB", "64")
+		if got := heavyBound(); got != heavyFloorMB {
+			t.Fatalf("heavyBound() = %d, want floor %d", got, heavyFloorMB)
+		}
+	})
+	t.Run("invalid ignored", func(t *testing.T) {
+		t.Setenv("MAGPIE_BUN_HEAVY_MB", "abc")
+		if got := heavyBound(); got != heavyMB {
+			t.Fatalf("heavyBound() = %d, want default %d", got, heavyMB)
+		}
+	})
+}

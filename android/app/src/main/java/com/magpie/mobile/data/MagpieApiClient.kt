@@ -1,0 +1,591 @@
+package com.magpie.mobile.data
+
+import com.magpie.mobile.core.MagpieDaemonManager
+import com.magpie.mobile.core.MagpiePreferences
+import com.magpie.mobile.core.RunMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class MagpieApiException(val code: Int, override val message: String) : IOException(message)
+
+/**
+ * HTTP client for Magpie's embedded web UI API (`/api/...`) and gateway client API (`/v1/magpie/...`).
+ *
+ * Auth & CSRF rules (verified against internal/gui/web.go):
+ * - Local mode: sends `Cookie: magpie_web_<port>=<key>` directly.
+ * - Remote mode: bootstraps session cookie via `GET <base>/?k=<key>` (followRedirects=false).
+ * - Never sends `Origin`, `Sec-Fetch-Site`, or `X-Magpie-Had` headers.
+ */
+class MagpieApiClient(
+    private val prefs: MagpiePreferences,
+    private val daemon: MagpieDaemonManager,
+) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val cookieStore = ConcurrentHashMap<String, List<Cookie>>()
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        explicitNulls = false
+    }
+
+    private val cookieJar = object : CookieJar {
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            cookieStore[url.host] = cookies
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            return cookieStore[url.host].orEmpty()
+        }
+    }
+
+    private val client = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val noRedirectClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    @Volatile
+    private var lastRemoteBootstrap: String = ""
+
+    private fun webBaseUrl(): String = daemon.activeWebUrl().trimEnd('/')
+    private fun gwBaseUrl(): String =
+        if (prefs.runMode.value == RunMode.REMOTE && prefs.remoteUrl.isNotBlank()) prefs.remoteUrl.trimEnd('/')
+        else daemon.localGatewayUrl().trimEnd('/')
+
+    private suspend fun ensureRemoteSession() {
+        if (prefs.runMode.value != RunMode.REMOTE) return
+        val base = webBaseUrl()
+        val key = daemon.activeWebKey()
+        if (base.isBlank() || key.isBlank()) return
+        val stamp = "$base|$key"
+        if (lastRemoteBootstrap == stamp) return
+        val encoded = URLEncoder.encode(key, "UTF-8")
+        val req = Request.Builder()
+            .url("$base/?k=$encoded")
+            .get()
+            .build()
+        noRedirectClient.newCall(req).execute().use { resp ->
+            if (resp.code == 303 || resp.isSuccessful) {
+                lastRemoteBootstrap = stamp
+            } else {
+                throw MagpieApiException(resp.code, "Remote sign-in failed (${resp.code})")
+            }
+        }
+    }
+
+    fun resetRemoteSession() {
+        lastRemoteBootstrap = ""
+        cookieStore.clear()
+    }
+
+    private fun authRequestBuilder(url: String): Request.Builder {
+        val builder = Request.Builder().url(url)
+        if (prefs.runMode.value != RunMode.REMOTE) {
+            val port = daemon.activeWebPort()
+            val key = daemon.activeWebKey()
+            builder.header("Cookie", "magpie_web_$port=$key")
+        }
+        return builder
+    }
+
+    private suspend fun getText(path: String): String = withContext(Dispatchers.IO) {
+        ensureRemoteSession()
+        val req = authRequestBuilder("${webBaseUrl()}$path").get().build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw parseError(resp.code, body)
+            body
+        }
+    }
+
+    private suspend fun postText(path: String, payload: String = "{}"): String = withContext(Dispatchers.IO) {
+        ensureRemoteSession()
+        val req = authRequestBuilder("${webBaseUrl()}$path")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw parseError(resp.code, body)
+            body
+        }
+    }
+
+    private fun parseError(code: Int, body: String): MagpieApiException {
+        val msg = runCatching {
+            val obj = json.parseToJsonElement(body).jsonObject
+            obj["error"]?.jsonPrimitive?.content
+        }.getOrNull()
+        return MagpieApiException(code, msg?.takeIf { it.isNotBlank() } ?: body.take(240).ifBlank { "HTTP $code" })
+    }
+
+    // ---- Remote URL Parser ----
+
+    /**
+     * Accepts pasted `http(s)://host:port/?k=<key>` links or bare `host:port`.
+     */
+    fun parseRemoteLink(input: String): Pair<String, String>? {
+        val trimmed = input.trim()
+        if (trimmed.isBlank()) return null
+        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
+        val parsed = withScheme.toHttpUrlOrNull() ?: return null
+        val key = parsed.queryParameter("k").orEmpty()
+        val base = parsed.newBuilder().query(null).fragment(null).encodedPath("/").build().toString().trimEnd('/')
+        return base to key
+    }
+
+    // ---- /api/state (with shareOptions resolution) ----
+
+    suspend fun getState(): StateResponse {
+        val raw = json.decodeFromString(StateResponse.serializer(), getText("/api/state"))
+        return resolveSharedOptions(raw)
+    }
+
+    private fun resolveSharedOptions(state: StateResponse): StateResponse {
+        if (state.optionLists.isEmpty() || state.options.isEmpty()) return state
+        val resolvedAgents = state.agents.map { agent ->
+            val fields = agent.fields.map { f ->
+                if (f.options != null || f.list <= 0 || f.list > state.optionLists.size) f
+                else {
+                    val indices = state.optionLists[f.list - 1]
+                    val opts = indices.mapNotNull { idx ->
+                        state.options.getOrNull(idx)?.let { opt ->
+                            if (opt.fastFor == "*") opt.copy(fastFor = agent.id) else opt
+                        }
+                    }
+                    f.copy(options = opts)
+                }
+            }
+            agent.copy(fields = fields)
+        }
+        return state.copy(agents = resolvedAgents)
+    }
+
+    // ---- /api/providers & /api/provider/* ----
+
+    suspend fun getProviders(): ProvidersResponse =
+        json.decodeFromString(ProvidersResponse.serializer(), getText("/api/providers"))
+
+    suspend fun saveProvider(payload: JsonObject): ProvidersResponse =
+        json.decodeFromString(ProvidersResponse.serializer(), postText("/api/provider/save", payload.toString()))
+
+    suspend fun deleteProvider(id: String): ProvidersResponse =
+        json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/delete", buildJsonObject { put("id", id) }.toString())
+        )
+
+    suspend fun toggleProvider(id: String, on: Boolean): ProvidersResponse {
+        val action = if (on) "on" else "off"
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/$action", buildJsonObject { put("id", id) }.toString())
+        )
+    }
+
+    suspend fun testProvider(id: String): ProviderTestResponse =
+        json.decodeFromString(
+            ProviderTestResponse.serializer(),
+            postText("/api/provider/test", buildJsonObject { put("id", id) }.toString())
+        )
+
+    suspend fun checkProviderBalance(id: String): ProviderBalanceResponse =
+        json.decodeFromString(
+            ProviderBalanceResponse.serializer(),
+            postText("/api/provider/balance", buildJsonObject { put("id", id) }.toString())
+        )
+
+    suspend fun refreshProviderModels(id: String): ProviderModelsResponse =
+        json.decodeFromString(
+            ProviderModelsResponse.serializer(),
+            postText("/api/provider/models", buildJsonObject { put("id", id) }.toString())
+        )
+
+    // ---- /api/signin ----
+
+    suspend fun startSignIn(agent: String, site: String? = null): SignInState {
+        val body = buildJsonObject {
+            put("agent", agent)
+            put("away", true)
+            if (!site.isNullOrBlank()) put("site", site)
+        }
+        return json.decodeFromString(SignInState.serializer(), postText("/api/signin", body.toString()))
+    }
+
+    suspend fun pollSignIn(id: String): SignInState =
+        json.decodeFromString(SignInState.serializer(), getText("/api/signin/${URLEncoder.encode(id, "UTF-8")}"))
+
+    suspend fun submitSignInCallback(id: String, callbackUrlOrCode: String) {
+        postText(
+            "/api/signin/${URLEncoder.encode(id, "UTF-8")}/callback",
+            buildJsonObject { put("url", callbackUrlOrCode) }.toString()
+        )
+    }
+
+    suspend fun cancelSignIn(id: String) {
+        postText("/api/signin/${URLEncoder.encode(id, "UTF-8")}/cancel", "{}")
+    }
+
+    // ---- /api/groups ----
+
+    suspend fun getGroups(): GroupsResponse =
+        json.decodeFromString(GroupsResponse.serializer(), getText("/api/groups"))
+
+    suspend fun saveGroup(payload: JsonObject): GroupsResponse =
+        json.decodeFromString(GroupsResponse.serializer(), postText("/api/groups/save", payload.toString()))
+
+    suspend fun deleteGroup(id: String): GroupsResponse =
+        json.decodeFromString(
+            GroupsResponse.serializer(),
+            postText("/api/groups/delete", buildJsonObject { put("id", id) }.toString())
+        )
+
+    /** Note: Go route is /api/groups/switch (not /toggle). */
+    suspend fun switchGroup(id: String, on: Boolean): GroupsResponse =
+        json.decodeFromString(
+            GroupsResponse.serializer(),
+            postText("/api/groups/switch", buildJsonObject { put("id", id); put("on", on) }.toString())
+        )
+
+    suspend fun pinGroup(id: String, on: Boolean): GroupsResponse =
+        json.decodeFromString(
+            GroupsResponse.serializer(),
+            postText("/api/groups/pin", buildJsonObject { put("id", id); put("on", on) }.toString())
+        )
+
+    // ---- /api/gateway/trace & /history & /route ----
+
+    suspend fun getTrace(after: Long = 0): TraceResponse =
+        json.decodeFromString(TraceResponse.serializer(), getText("/api/gateway/trace?after=$after&wait=0"))
+
+    suspend fun getRouteHistory(day: String? = null): RouteHistoryResponse {
+        val qs = if (day.isNullOrBlank()) "" else "?day=${URLEncoder.encode(day, "UTF-8")}"
+        return json.decodeFromString(RouteHistoryResponse.serializer(), getText("/api/gateway/history$qs"))
+    }
+
+    suspend fun getRouteDetail(id: Long, day: String): RouteItem =
+        json.decodeFromString(
+            RouteItem.serializer(),
+            getText("/api/gateway/route?id=$id&day=${URLEncoder.encode(day, "UTF-8")}")
+        )
+
+    // ---- /api/caller-keys (*-key suffix!) ----
+
+    suspend fun getCallerKeys(): CallerKeysResponse =
+        json.decodeFromString(CallerKeysResponse.serializer(), getText("/api/caller-keys"))
+
+    suspend fun addCallerKey(name: String): CallerKeysResponse =
+        json.decodeFromString(
+            CallerKeysResponse.serializer(),
+            postText("/api/caller-keys/add-key", buildJsonObject { put("name", name) }.toString())
+        )
+
+    suspend fun toggleCallerKey(keyId: String, on: Boolean): CallerKeysResponse {
+        val action = if (on) "on-key" else "off-key"
+        return json.decodeFromString(
+            CallerKeysResponse.serializer(),
+            postText("/api/caller-keys/$action", buildJsonObject { put("key", keyId) }.toString())
+        )
+    }
+
+    suspend fun removeCallerKey(keyId: String): CallerKeysResponse =
+        json.decodeFromString(
+            CallerKeysResponse.serializer(),
+            postText("/api/caller-keys/remove-key", buildJsonObject { put("key", keyId) }.toString())
+        )
+
+    suspend fun copyCallerKey(keyId: String): String {
+        val resp = json.decodeFromString(
+            CallerKeysResponse.serializer(),
+            postText("/api/caller-keys/copy-key", buildJsonObject { put("key", keyId) }.toString())
+        )
+        return resp.secret
+    }
+
+    suspend fun setCallerKeyAlias(keyId: String, from: String, to: String): CallerKeysResponse {
+        val body = buildJsonObject {
+            put("key", keyId)
+            put("aliases", buildJsonObject {
+                if (to.isNotBlank()) put(from, to)
+            })
+        }
+        return json.decodeFromString(
+            CallerKeysResponse.serializer(),
+            postText("/api/caller-keys/aliases-key", body.toString())
+        )
+    }
+
+    suspend fun ensureCallerKeyForAgent(agentId: String, displayName: String): Pair<String, String> {
+        val savedId = prefs.agentCallerKeyId(agentId)
+        val savedSecret = prefs.agentCallerKeySecret(agentId)
+        if (savedId.isNotBlank() && savedSecret.isNotBlank()) {
+            return savedId to savedSecret
+        }
+        val keyName = "mobile-$agentId"
+        val existing = runCatching { getCallerKeys().keys.firstOrNull { it.name == keyName } }.getOrNull()
+        if (existing != null) {
+            val secret = runCatching { copyCallerKey(existing.id) }.getOrDefault("")
+            if (secret.isNotBlank()) {
+                prefs.setAgentCallerKey(agentId, existing.id, secret)
+                return existing.id to secret
+            }
+        }
+        val created = addCallerKey(keyName)
+        val item = created.keys.firstOrNull { it.name == keyName }
+            ?: created.keys.lastOrNull()
+        val id = item?.id.orEmpty()
+        val secret = created.secret
+        if (id.isNotBlank() && secret.isNotBlank()) {
+            prefs.setAgentCallerKey(agentId, id, secret)
+        }
+        return id to secret
+    }
+
+    // ---- /api/usage, /requests, /quotas ----
+
+    suspend fun getUsage(period: String = "7d"): UsageResponse {
+        val tz = URLEncoder.encode(TimeZone.getDefault().id, "UTF-8")
+        return json.decodeFromString(
+            UsageResponse.serializer(),
+            getText("/api/usage?period=$period&tz=$tz")
+        )
+    }
+
+    suspend fun getUsageRequests(period: String = "7d", offset: Int = 0, limit: Int = 50): UsageRequestsResponse {
+        val tz = URLEncoder.encode(TimeZone.getDefault().id, "UTF-8")
+        return json.decodeFromString(
+            UsageRequestsResponse.serializer(),
+            getText("/api/usage/requests?period=$period&tz=$tz&offset=$offset&limit=$limit")
+        )
+    }
+
+    suspend fun getQuotas(asked: Boolean = false): List<SubscriptionQuotaItem> {
+        val qs = if (asked) "?asked=1" else "?open=1"
+        return json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
+            getText("/api/usage/quotas$qs")
+        )
+    }
+
+    suspend fun refreshQuota(provider: String, user: String? = null): List<SubscriptionQuotaItem> {
+        val sb = StringBuilder("/api/usage/quotas/refresh?provider=")
+            .append(URLEncoder.encode(provider, "UTF-8"))
+        if (!user.isNullOrBlank()) {
+            sb.append("&user=").append(URLEncoder.encode(user, "UTF-8"))
+        }
+        return json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
+            postText(sb.toString(), "{}")
+        )
+    }
+
+    // ---- /api/sessions ----
+
+    suspend fun getSessions(limit: Int = 100): SessionsResponse =
+        json.decodeFromString(SessionsResponse.serializer(), getText("/api/sessions?limit=$limit"))
+
+    // ---- /api/masking/summary ----
+
+    /** Always sends ?days= because omitting defaults to 1 day. */
+    suspend fun getMaskingSummary(days: Int = 7): MaskingSummaryResponse =
+        json.decodeFromString(MaskingSummaryResponse.serializer(), getText("/api/masking/summary?days=${days.coerceIn(1, 30)}"))
+
+    // ---- /api/plugins ----
+
+    suspend fun getPlugins(): PluginsResponse =
+        json.decodeFromString(PluginsResponse.serializer(), getText("/api/plugins"))
+
+    suspend fun getPluginListings(): PluginListingsResponse =
+        json.decodeFromString(PluginListingsResponse.serializer(), getText("/api/plugins/listings"))
+
+    suspend fun pluginOp(op: String, spec: String = "", off: Boolean? = null, seen: Int? = null): PluginsResponse {
+        val body = buildJsonObject {
+            if (spec.isNotBlank()) put("spec", spec)
+            if (off != null) put("off", off)
+            if (seen != null) put("seen", seen)
+        }
+        return json.decodeFromString(PluginsResponse.serializer(), postText("/api/plugins/$op", body.toString()))
+    }
+
+    suspend fun startPluginSignIn(providerPid: String, method: Int = 0, key: String? = null): SignInState {
+        val body = buildJsonObject {
+            put("provider", providerPid)
+            put("method", method)
+            if (!key.isNullOrBlank()) put("key", key)
+        }
+        return json.decodeFromString(SignInState.serializer(), postText("/api/plugin-signin", body.toString()))
+    }
+
+    // ---- /api/settings (ALWAYS full read-modify-write!) ----
+
+    suspend fun getSettings(): SettingsSummary {
+        val obj = json.parseToJsonElement(getText("/api/settings")).jsonObject
+        return parseSettingsSummary(obj)
+    }
+
+    /**
+     * Fetches the full /api/settings JSON object, merges [changes], and POSTs the full object
+     * back so Go never resets omitted fields to zero values.
+     */
+    suspend fun updateSettings(changes: Map<String, JsonElement>): SettingsSummary {
+        val current = json.parseToJsonElement(getText("/api/settings")).jsonObject
+        val merged = JsonObject(current.toMutableMap().apply {
+            for ((k, v) in changes) put(k, v)
+        })
+        val updated = json.parseToJsonElement(postText("/api/settings", merged.toString())).jsonObject
+        return parseSettingsSummary(updated)
+    }
+
+    suspend fun setLanSharing(on: Boolean): SettingsSummary {
+        val updated = json.parseToJsonElement(
+            postText("/api/settings/lan", buildJsonObject { put("on", on) }.toString())
+        ).jsonObject
+        return parseSettingsSummary(updated)
+    }
+
+    suspend fun setGatewayPort(port: Int): Int {
+        val resp = json.parseToJsonElement(
+            postText("/api/settings/port", buildJsonObject { put("port", port) }.toString())
+        ).jsonObject
+        return resp["port"]?.jsonObject?.get("port")?.jsonPrimitive?.intOrNull ?: port
+    }
+
+    suspend fun setGatewayMode(mode: String): SettingsSummary {
+        val updated = json.parseToJsonElement(
+            postText("/api/settings/gateway-mode", buildJsonObject { put("mode", mode) }.toString())
+        ).jsonObject
+        return parseSettingsSummary(updated)
+    }
+
+    private fun parseSettingsSummary(obj: JsonObject): SettingsSummary {
+        val lanURLs = (obj["lanURLs"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList()
+        return SettingsSummary(
+            version = obj["version"]?.jsonPrimitive?.content.orEmpty(),
+            gateway = obj["gateway"]?.jsonPrimitive?.content.orEmpty(),
+            publicURL = obj["publicURL"]?.jsonPrimitive?.content.orEmpty(),
+            lan = obj["lan"]?.jsonPrimitive?.booleanOrNull ?: false,
+            lanURLs = lanURLs,
+            port = obj["port"]?.jsonPrimitive?.intOrNull ?: 0,
+            theme = obj["theme"]?.jsonPrimitive?.content.orEmpty(),
+            lang = obj["lang"]?.jsonPrimitive?.content.orEmpty(),
+            redact = obj["redact"]?.jsonPrimitive?.booleanOrNull ?: false,
+            maskingOff = obj["maskingOff"]?.jsonPrimitive?.booleanOrNull ?: false,
+            gatewayMode = obj["gatewayMode"]?.jsonPrimitive?.content.orEmpty(),
+            gatewayOn = obj["gatewayOn"]?.jsonPrimitive?.booleanOrNull ?: false,
+            currency = obj["currency"]?.jsonPrimitive?.content ?: "usd",
+            raw = obj,
+        )
+    }
+
+    // ---- /api/davsync, /api/backup/export, /api/library ----
+
+    suspend fun getDavSync(): DavSyncView =
+        json.decodeFromString(DavSyncView.serializer(), getText("/api/davsync"))
+
+    suspend fun triggerDavSyncNow(): DavSyncView =
+        json.decodeFromString(DavSyncView.serializer(), postText("/api/davsync/now", "{}"))
+
+    suspend fun exportBackup(passphrase: String): BackupExportResponse {
+        val body = buildJsonObject {
+            put("pass", passphrase)
+            put("keys", true)
+            put("library", true)
+            put("skills", true)
+            put("mcp", true)
+            put("memory", true)
+            put("usage", true)
+        }
+        return json.decodeFromString(BackupExportResponse.serializer(), postText("/api/backup/export", body.toString()))
+    }
+
+    suspend fun getLibrarySummary(): LibrarySummary {
+        val obj = json.parseToJsonElement(getText("/api/library")).jsonObject
+        val instr = (obj["instructions"] as? JsonArray)?.size ?: (obj["instruction"]?.takeIf { it !is JsonNull }?.let { 1 } ?: 0)
+        val mcp = (obj["servers"] as? JsonArray)?.size ?: (obj["mcp"] as? JsonArray)?.size ?: 0
+        val skills = (obj["skills"] as? JsonArray)?.size ?: 0
+        val routerOn = obj["router"]?.jsonPrimitive?.booleanOrNull ?: obj["mcpRouter"]?.jsonPrimitive?.booleanOrNull ?: false
+        val skillRouterOn = obj["skillRouter"]?.jsonPrimitive?.booleanOrNull ?: false
+        val memoryCount = runCatching {
+            val mem = json.parseToJsonElement(getText("/api/memory")).jsonObject
+            (mem["items"] as? JsonArray)?.size ?: (mem["entries"] as? JsonArray)?.size ?: 0
+        }.getOrDefault(0)
+        val artifactsCount = runCatching {
+            val art = json.parseToJsonElement(getText("/api/artifacts")).jsonObject
+            (art["artifacts"] as? JsonArray)?.size ?: (art["items"] as? JsonArray)?.size ?: 0
+        }.getOrDefault(0)
+        return LibrarySummary(
+            instructionsCount = instr,
+            mcpCount = mcp,
+            skillsCount = skills,
+            memoryCount = memoryCount,
+            artifactsCount = artifactsCount,
+            routerOn = routerOn,
+            skillRouterOn = skillRouterOn,
+        )
+    }
+
+    // ---- POST /v1/magpie/agent-config (for Termux CLI agents) ----
+
+    suspend fun generateAgentConfig(agent: String, gatewayUrl: String, callerKey: String, model: String = ""): AgentConfigResponse =
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject {
+                put("agent", agent)
+                put("url", gatewayUrl.trimEnd('/'))
+                put("key", callerKey)
+                if (model.isNotBlank()) put("model", model)
+            }
+            val req = Request.Builder()
+                .url("${gwBaseUrl()}/v1/magpie/agent-config")
+                .header("Authorization", "Bearer $callerKey")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw parseError(resp.code, text)
+                val parsed = runCatching { json.parseToJsonElement(text) }.getOrNull()
+                val files = (parsed as? JsonObject)?.get("files")?.jsonArray?.mapNotNull { el ->
+                    val fo = el as? JsonObject ?: return@mapNotNull null
+                    val path = fo["path"]?.jsonPrimitive?.content.orEmpty()
+                    val content = fo["content"]?.jsonPrimitive?.content.orEmpty()
+                    if (path.isBlank()) null else AgentConfigFile(path, content)
+                } ?: emptyList()
+                val notes = (parsed as? JsonObject)?.get("notes")?.jsonArray?.mapNotNull {
+                    (it as? JsonPrimitive)?.content
+                } ?: emptyList()
+                AgentConfigResponse(files = files, notes = notes, raw = parsed)
+            }
+        }
+}

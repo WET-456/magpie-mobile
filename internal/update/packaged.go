@@ -33,6 +33,8 @@ func (p *Packaged) Name() string {
 		return "Nix"
 	case "scoop":
 		return "Scoop"
+	case "android":
+		return "Android APK"
 	}
 	return p.Manager
 }
@@ -116,6 +118,12 @@ func packagedIn(root, goos, exe string) *Packaged {
 	}
 	if goos == "windows" {
 		return packagedOnWindows(exe)
+	}
+	if goos == "android" {
+		if strings.Contains(p, "/data/app/") || strings.Contains(p, "/mnt/expand/") || os.Getenv("MAGPIE_ANDROID_APP") == "1" {
+			return &Packaged{Manager: "android"}
+		}
+		return nil
 	}
 	if goos != "linux" {
 		return nil

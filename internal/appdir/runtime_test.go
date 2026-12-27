@@ -31,6 +31,20 @@ func TestRuntimesStayInWindowsCache(t *testing.T) {
 	}
 }
 
+// Android keeps runtimes under Config so OS cache eviction does not wipe them.
+func TestRuntimesOnAndroidUsesConfig(t *testing.T) {
+	t.Cleanup(UseRuntimesOS("android"))
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	UseExecutable("")
+	t.Cleanup(func() { UseExecutable("") })
+	want := filepath.Join(Config(), "runtimes")
+	if got := Runtimes(); got != want {
+		t.Fatalf("Runtimes() on android = %s, want %s", got, want)
+	}
+}
+
 func checkRuntimeMigration(t *testing.T, goos string) {
 	t.Helper()
 	t.Cleanup(UseRuntimesOS(goos))

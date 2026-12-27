@@ -19,7 +19,7 @@ import (
 // Windows: a folder whose magpie-bun.exe is running can't be renamed there,
 // and an older magpie still running may hold it.
 func Runtimes() string {
-	if (runtimesOS == "linux" || runtimesOS == "darwin") && Portable() == "" {
+	if (runtimesOS == "linux" || runtimesOS == "darwin" || runtimesOS == "android") && Portable() == "" {
 		return Join(Config(), "runtimes")
 	}
 	return Cache()

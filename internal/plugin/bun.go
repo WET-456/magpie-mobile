@@ -244,12 +244,21 @@ func wontLoad(bun string, err error) *BunUnstartableError {
 	return nil
 }
 
+// bunDisabled reports whether MAGPIE_BUN explicitly disables the Bun runtime
+// (used by the lite Android APK build where Bun is omitted).
+func bunDisabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("MAGPIE_BUN")), "none")
+}
+
 // Bun is the bun to run plugins with: $MAGPIE_BUN when set, else the one
 // magpie downloaded and keeps up to date, downloading it now when there
 // is none yet (tried again when a download failed before), for as long as
 // ctx lets it wait. The download goes on in the background when ctx ends
 // first (bunready.go); the plugin host asks hostBun, which waits less.
 func Bun(ctx context.Context) (string, error) {
+	if bunDisabled() {
+		return "", errors.New("Bun runtime is disabled in this build (MAGPIE_BUN=none); use the Full Android APK to run community provider plugins")
+	}
 	if b := os.Getenv("MAGPIE_BUN"); b != "" {
 		return b, nil
 	}
@@ -271,6 +280,9 @@ func Bun(ctx context.Context) (string, error) {
 
 // HasBun is whether a Bun is at hand without a download.
 func HasBun() bool {
+	if bunDisabled() {
+		return false
+	}
 	if os.Getenv("MAGPIE_BUN") != "" {
 		return true
 	}
@@ -285,7 +297,7 @@ func HasBun() bool {
 // unlike on a machine that never had a Bun, plugins ran here before the
 // update, so the one that replaces theirs is downloaded without asking.
 func bunOutgrown() bool {
-	if os.Getenv("MAGPIE_BUN") != "" {
+	if bunDisabled() || os.Getenv("MAGPIE_BUN") != "" {
 		return false
 	}
 	bunMu.Lock()
