@@ -1,7 +1,6 @@
 package com.magpie.mobile.ui.hub
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,9 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,10 +65,12 @@ import com.magpie.mobile.data.SettingsSummary
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.PillBadge
+import com.magpie.mobile.ui.components.ScreenHeader
 import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.copyToClipboard
 import com.magpie.mobile.ui.components.formatCost
 import com.magpie.mobile.ui.components.formatTokens
+import com.magpie.mobile.ui.components.magpieSwitchColors
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.launch
@@ -95,13 +94,11 @@ fun GatewayLanScreen(
     var busyLan by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
-    // Caller key dialogs
     var showAddKeyDialog by remember { mutableStateOf(false) }
     var newKeyName by remember { mutableStateOf("") }
     var mintedSecret by remember { mutableStateOf<String?>(null) }
     var confirmDeleteKey by remember { mutableStateOf<CallerKeyItem?>(null) }
 
-    // Remote dashboard mode input
     var remoteLinkInput by remember {
         mutableStateOf(
             if (app.prefs.remoteUrl.isNotBlank()) {
@@ -133,87 +130,71 @@ fun GatewayLanScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg)
-            .padding(horizontal = 16.dp),
+            .background(c.bg),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = c.fg)
-            }
-            Spacer(Modifier.width(4.dp))
-            Text("网关与局域网", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { refreshTick++ }, enabled = gatewayReady && !loading) {
-                if (loading) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
-                } else {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2)
+        ScreenHeader(
+            title = "网关与局域网",
+            leading = {
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = c.fg)
                 }
-            }
-        }
+            },
+            actions = {
+                IconButton(onClick = { refreshTick++ }, enabled = gatewayReady && !loading, modifier = Modifier.size(38.dp)) {
+                    if (loading) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+                    else Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(20.dp))
+                }
+            },
+        )
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         ) {
             errorMsg?.let { err ->
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.redSoft)
-                            .padding(12.dp),
-                    ) {
-                        Text(err, color = c.red, fontSize = 12.sp)
+                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
+                        Text(err, color = c.red, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
                     }
                 }
             }
 
-            // Live endpoints card
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Outlined.Router, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                            Text("活跃接口地址", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("活跃接口", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
-                            if (status.isRemote) {
-                                PillBadge("远程看板", bg = c.accentSoft, fg = c.accent)
-                            }
+                            if (status.isRemote) PillBadge("远程看板", bg = c.accentSoft, fg = c.accent)
                         }
                         Spacer(Modifier.height(2.dp))
-                        EndpointRow("OpenAI /v1", "$baseUrl/v1")
+                        EndpointRow("OpenAI", "$baseUrl/v1")
                         MagpieCardDivider()
                         EndpointRow("Anthropic", baseUrl)
                         MagpieCardDivider()
                         EndpointRow("Gemini", "$baseUrl/v1beta")
                         MagpieCardDivider()
-                        EndpointRow("MCP Router", "$baseUrl/mcp/magpie/hub")
+                        EndpointRow("MCP", "$baseUrl/mcp/magpie/hub")
                     }
                 }
             }
 
-            // LAN Sharing card
             item {
                 val lanOn = settings?.lan == true
                 val lanURLs = settings?.lanURLs.orEmpty()
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Wifi, contentDescription = null, tint = if (lanOn) c.green else c.muted, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Outlined.Wifi, contentDescription = null, tint = if (lanOn) c.green else c.muted, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("局域网共享", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("局域网共享", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = if (status.isRemote) "当前为远程看板模式，请在远端设备开关" else "允许同局域网设备调用本机网关",
+                                    text = if (status.isRemote) "请在远端设备控制" else "允许同局域网设备访问本机网关",
                                     color = c.muted,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                 )
                             }
                             Switch(
@@ -227,45 +208,34 @@ fun GatewayLanScreen(
                                     }
                                 },
                                 enabled = gatewayReady && !status.isRemote && !busyLan,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = c.accentFg,
-                                    checkedTrackColor = c.accent,
-                                ),
+                                colors = magpieSwitchColors(),
                             )
                         }
-
                         if (lanURLs.isNotEmpty()) {
                             MagpieCardDivider()
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("局域网访问地址", color = c.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                lanURLs.forEach { url ->
-                                    EndpointRow("LAN", url)
-                                }
-                            }
+                            lanURLs.forEach { url -> EndpointRow("LAN", url) }
                         }
-
                         OutlinedButton(
                             onClick = onOpenQr,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text("展示网关二维码")
                         }
                     }
                 }
             }
 
-            // Caller Keys CRUD card
             item {
                 val currency = settings?.currency ?: "usd"
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.Key, contentDescription = null, tint = c.amber, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("调用方密钥", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text("调用方密钥", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             TextButton(
                                 onClick = {
                                     newKeyName = ""
@@ -275,13 +245,11 @@ fun GatewayLanScreen(
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("新建密钥", fontWeight = FontWeight.SemiBold)
+                                Text("新建", fontWeight = FontWeight.SemiBold)
                             }
                         }
-
                         if (callerKeys.isEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("暂无调用方密钥，点击右上角「新建密钥」为客户端或局域网设备签发。", color = c.muted, fontSize = 12.sp)
+                            Text("暂无调用方密钥", color = c.muted, fontSize = 12.5.sp)
                         } else {
                             callerKeys.forEachIndexed { idx, item ->
                                 if (idx > 0) MagpieCardDivider()
@@ -290,21 +258,16 @@ fun GatewayLanScreen(
                                     currency = currency,
                                     onToggle = { on ->
                                         scope.launch {
-                                            runCatching {
-                                                callerKeys = app.api.toggleCallerKey(item.id, on).keys
-                                            }.onFailure { errorMsg = it.message ?: "更新密钥状态失败" }
+                                            runCatching { callerKeys = app.api.toggleCallerKey(item.id, on).keys }
+                                                .onFailure { errorMsg = it.message }
                                         }
                                     },
                                     onCopy = {
                                         scope.launch {
                                             runCatching {
                                                 val secret = app.api.copyCallerKey(item.id)
-                                                if (secret.isNotBlank()) {
-                                                    copyToClipboard(context, item.name, secret, "已复制密钥 ${item.name}")
-                                                } else {
-                                                    errorMsg = "未返回密钥内容"
-                                                }
-                                            }.onFailure { errorMsg = it.message ?: "复制密钥失败" }
+                                                if (secret.isNotBlank()) copyToClipboard(context, item.name, secret, "已复制密钥 ${item.name}")
+                                            }.onFailure { errorMsg = it.message }
                                         }
                                     },
                                     onDelete = { confirmDeleteKey = item },
@@ -315,30 +278,22 @@ fun GatewayLanScreen(
                 }
             }
 
-            // Remote Magpie Dashboard card
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Outlined.Link, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                            Text("运行模式与远程看板", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("运行模式", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         }
                         SegmentedControl(
-                            options = listOf(
-                                RunMode.LOCAL to "本机模式",
-                                RunMode.REMOTE to "远程看板模式",
-                            ),
+                            options = listOf(RunMode.LOCAL to "本机运行", RunMode.REMOTE to "连接远程电脑"),
                             selected = selectedMode,
                             onSelect = { selectedMode = it },
+                            compact = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-
                         if (selectedMode == RunMode.LOCAL) {
-                            Text(
-                                text = "在手机本地运行 Magpie Go 网关进程（${app.daemon.localGatewayUrl()}），离线可用。",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                            )
+                            Text("在手机本地运行 Go 网关（${app.daemon.localGatewayUrl()}），离线可用。", color = c.muted, fontSize = 12.5.sp)
                             if (runMode != RunMode.LOCAL) {
                                 Button(
                                     onClick = {
@@ -347,52 +302,21 @@ fun GatewayLanScreen(
                                         MagpieForegroundService.start(context)
                                         app.daemon.startIfNeeded()
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("切换回本机模式并启动网关", fontWeight = FontWeight.SemiBold)
-                                }
+                                ) { Text("切回本机模式") }
                             }
                         } else {
-                            Text(
-                                text = "粘贴电脑端 Magpie Web 链接（含 ?k= 密钥），手机将直接管理远端实例并停用本机进程。",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                            )
                             OutlinedTextField(
                                 value = remoteLinkInput,
                                 onValueChange = { remoteLinkInput = it },
                                 placeholder = { Text("http://192.168.1.10:3430/?k=...", color = c.faint, fontSize = 12.sp) },
                                 singleLine = true,
                                 textStyle = TextStyle(fontFamily = MagpieMono, fontSize = 12.sp, color = c.fg),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = c.accent,
-                                    unfocusedBorderColor = c.line,
-                                    focusedContainerColor = c.card2,
-                                    unfocusedContainerColor = c.card2,
-                                ),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            if (parsedRemote != null) {
-                                val (rUrl, rKey) = parsedRemote
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(c.card2)
-                                        .border(0.8.dp, c.line2, RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                ) {
-                                    Text(
-                                        text = "解析结果：$rUrl" + if (rKey.isNotBlank()) " · 密钥已识别 (${rKey.take(4)}…)" else " · 未包含密钥",
-                                        color = c.fg2,
-                                        fontSize = 11.sp,
-                                        fontFamily = MagpieMono,
-                                    )
-                                }
-                            }
                             Button(
                                 onClick = {
                                     val pair = parsedRemote ?: return@Button
@@ -405,12 +329,10 @@ fun GatewayLanScreen(
                                     refreshTick++
                                 },
                                 enabled = parsedRemote != null,
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("应用并连接远程看板", fontWeight = FontWeight.SemiBold)
-                            }
+                            ) { Text("连接远程实例") }
                         }
                     }
                 }
@@ -422,16 +344,14 @@ fun GatewayLanScreen(
         AlertDialog(
             onDismissRequest = { showAddKeyDialog = false },
             containerColor = c.card,
-            titleContentColor = c.fg,
-            textContentColor = c.fg2,
-            title = { Text("新建调用方密钥", fontWeight = FontWeight.SemiBold) },
+            title = { Text("新建调用方密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = newKeyName,
                     onValueChange = { newKeyName = it },
-                    label = { Text("名称（例如 laptop / rikkahub）") },
+                    label = { Text("名称（如 rikkahub / laptop）") },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -445,14 +365,12 @@ fun GatewayLanScreen(
                                 val resp = app.api.addCallerKey(name)
                                 callerKeys = resp.keys
                                 if (resp.secret.isNotBlank()) mintedSecret = resp.secret
-                            }.onFailure { errorMsg = it.message ?: "创建密钥失败" }
+                            }.onFailure { errorMsg = it.message }
                         }
                     },
                 ) { Text("创建", color = c.accent, fontWeight = FontWeight.SemiBold) }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddKeyDialog = false }) { Text("取消", color = c.muted) }
-            },
+            dismissButton = { TextButton(onClick = { showAddKeyDialog = false }) { Text("取消", color = c.muted) } },
         )
     }
 
@@ -460,32 +378,24 @@ fun GatewayLanScreen(
         AlertDialog(
             onDismissRequest = { mintedSecret = null },
             containerColor = c.card,
-            titleContentColor = c.fg,
-            textContentColor = c.fg2,
-            title = { Text("密钥已创建", fontWeight = FontWeight.SemiBold) },
+            title = { Text("密钥已创建", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("请立即复制保存，弹窗关闭后仍可通过行内复制按钮读取。", fontSize = 12.sp, color = c.muted)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.card2)
-                            .border(0.8.dp, c.line, RoundedCornerShape(10.dp))
-                            .padding(10.dp),
-                    ) {
-                        Text(secret, fontFamily = MagpieMono, fontSize = 12.sp, color = c.fg)
-                    }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.card2)
+                        .padding(12.dp),
+                ) {
+                    Text(secret, fontFamily = MagpieMono, fontSize = 12.sp, color = c.fg)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    copyToClipboard(context, "Caller Key", secret, "已复制新密钥")
-                }) { Text("复制密钥", color = c.accent, fontWeight = FontWeight.SemiBold) }
+                TextButton(onClick = { copyToClipboard(context, "Caller Key", secret, "已复制新密钥") }) {
+                    Text("复制密钥", color = c.accent, fontWeight = FontWeight.SemiBold)
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { mintedSecret = null }) { Text("关闭", color = c.muted) }
-            },
+            dismissButton = { TextButton(onClick = { mintedSecret = null }) { Text("关闭", color = c.muted) } },
         )
     }
 
@@ -493,22 +403,18 @@ fun GatewayLanScreen(
         AlertDialog(
             onDismissRequest = { confirmDeleteKey = null },
             containerColor = c.card,
-            titleContentColor = c.fg,
-            textContentColor = c.fg2,
-            title = { Text("删除密钥？", fontWeight = FontWeight.SemiBold) },
-            text = { Text("删除「${key.name}」后，使用该密钥的客户端将立即无法访问网关。") },
+            title = { Text("删除密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
+            text = { Text("确定删除「${key.name}」？", color = c.fg2) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteKey = null
                     scope.launch {
                         runCatching { callerKeys = app.api.removeCallerKey(key.id).keys }
-                            .onFailure { errorMsg = it.message ?: "删除密钥失败" }
+                            .onFailure { errorMsg = it.message }
                     }
                 }) { Text("删除", color = c.red, fontWeight = FontWeight.SemiBold) }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteKey = null }) { Text("取消", color = c.muted) }
-            },
+            dismissButton = { TextButton(onClick = { confirmDeleteKey = null }) { Text("取消", color = c.muted) } },
         )
     }
 }
@@ -528,7 +434,7 @@ private fun EndpointRow(label: String, url: String) {
         Text(
             text = url,
             color = c.fg,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontFamily = MagpieMono,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -536,7 +442,7 @@ private fun EndpointRow(label: String, url: String) {
         )
         IconButton(
             onClick = { copyToClipboard(context, label, url, "已复制 $label 地址") },
-            modifier = Modifier.size(30.dp),
+            modifier = Modifier.size(32.dp),
         ) {
             Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(16.dp))
         }
@@ -560,7 +466,7 @@ private fun CallerKeyRow(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(item.name.ifBlank { item.id }, color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                Text(item.name.ifBlank { item.id }, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 if (item.lan) PillBadge("LAN", bg = c.accentSoft, fg = c.accent)
             }
             if (item.masked.isNotBlank()) {
@@ -568,26 +474,23 @@ private fun CallerKeyRow(
             }
             item.spend?.let { sp ->
                 Text(
-                    text = "今日 ${formatTokens(sp.today.tokens)} · ${formatCost(sp.today.cost, currency)} | 本月 ${formatCost(sp.month.cost, currency)}",
+                    text = "今日 ${formatTokens(sp.today.tokens)} · ${formatCost(sp.today.cost, currency)}",
                     color = c.muted,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                 )
             }
         }
         IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制密钥", tint = c.fg2, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(16.dp))
         }
         IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除密钥", tint = c.red, modifier = Modifier.size(17.dp))
+            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", tint = c.red, modifier = Modifier.size(17.dp))
         }
         Switch(
             checked = !item.off,
             onCheckedChange = onToggle,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = c.accentFg,
-                checkedTrackColor = c.accent,
-            ),
+            colors = magpieSwitchColors(),
         )
     }
 }

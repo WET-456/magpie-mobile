@@ -64,8 +64,10 @@ class MainActivity : ComponentActivity() {
             deepLinkView = when (data.host?.lowercase()) {
                 "plugin", "plugins" -> "plugins"
                 "provider", "providers", "import" -> "providers"
+                "routing" -> "routing"
+                "masking" -> "masking"
                 "settings" -> "settings"
-                else -> ""
+                else -> null
             }
         }
     }

@@ -3,8 +3,11 @@ package com.magpie.mobile.agents
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import androidx.annotation.DrawableRes
+import com.magpie.mobile.R
 
 enum class MobileAgentCategory(val labelZh: String, val labelEn: String) {
     CODING_AGENT("编程 Agent", "Coding Agent"),
@@ -26,6 +29,7 @@ data class MobileAgentSpec(
     val supportsMcp: Boolean = false,
     val supportsQr: Boolean = false,
     val accentHex: Long,
+    @DrawableRes val iconRes: Int = 0,
 ) {
     fun githubUrl(): String = if (githubRepo.isNotBlank()) "https://github.com/$githubRepo" else ""
 }
@@ -43,113 +47,121 @@ object MobileAgentCatalog {
             id = "dsh-go",
             name = "dsh-go",
             shortCode = "DS",
-            subtitleZh = "DeepSeek Harness 移动端 · 支持多 Agent 与 cordis.patch.yml",
-            subtitleEn = "DeepSeek Harness mobile client · cordis.patch.yml",
+            subtitleZh = "DeepSeek Harness 移动端 · OpenAI / Anthropic / Responses / dshgo:// 直达",
+            subtitleEn = "DeepSeek Harness mobile client · OpenAI / Anthropic / Responses",
             category = MobileAgentCategory.CODING_AGENT,
             packageNames = listOf("io.github.ccch1mneyyy.dsh_app"),
-            githubRepo = "ccch1mneyyy/dsh-go",
-            protocols = listOf("OpenAI", "Anthropic", "MCP"),
+            githubRepo = "ccch1mneyyy/dsh-Go",
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "MCP"),
             supportsMcp = true,
             supportsQr = false,
             accentHex = 0xFF4F6DF5,
+            iconRes = R.drawable.ic_agent_dsh_go,
         ),
         MobileAgentSpec(
             id = "rikkahub",
             name = "RikkaHub",
             shortCode = "RK",
-            subtitleZh = "9.6k★ 原生 Compose · 支持 PRoot Workspace 与二维码导入",
-            subtitleEn = "9.6k★ native Compose · PRoot workspace & QR import",
+            subtitleZh = "9.8k★ 原生 Compose · 支持 ai-provider:v1 相册/扫码一键导入与 MCP",
+            subtitleEn = "9.8k★ native Compose · ai-provider:v1 QR import & MCP",
             category = MobileAgentCategory.LLM_CLIENT,
             packageNames = listOf("me.rerere.rikkahub", "me.rerere.rikkahub.revised"),
             githubRepo = "rikkahub/rikkahub",
-            protocols = listOf("OpenAI", "Anthropic", "Gemini", "MCP"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "Gemini", "MCP"),
             supportsMcp = true,
             supportsQr = true,
-            accentHex = 0xFF8B5CF6,
+            accentHex = 0xFF18181B,
+            iconRes = R.drawable.ic_agent_rikkahub,
         ),
         MobileAgentSpec(
             id = "cherrystudio",
             name = "Cherry Studio",
             shortCode = "CS",
-            subtitleZh = "54k★ 生态手机端 · 统一模型服务与 MCP Router",
-            subtitleEn = "54k★ ecosystem mobile app · models & MCP Router",
+            subtitleZh = "54k★ 生态手机端 · OpenAI / Anthropic / Gemini 与 Streamable MCP",
+            subtitleEn = "54k★ ecosystem mobile app · multi-protocol & MCP Router",
             category = MobileAgentCategory.LLM_CLIENT,
             packageNames = listOf("com.cherryai.cherrystudio_app"),
             githubRepo = "CherryHQ/cherry-studio-app",
-            protocols = listOf("OpenAI", "Anthropic", "Gemini", "MCP"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "Gemini", "MCP"),
             supportsMcp = true,
             supportsQr = false,
             accentHex = 0xFFE11D48,
+            iconRes = R.drawable.ic_agent_cherrystudio,
         ),
         MobileAgentSpec(
             id = "kelivo",
             name = "Kelivo",
             shortCode = "KL",
-            subtitleZh = "5.1k★ Flutter 多端 · 本地工作区与 MCP 工具",
-            subtitleEn = "5.1k★ Flutter client · local workspace & MCP",
+            subtitleZh = "5.2k★ Flutter 多端 · 多协议自动拉取模型、本地工作区与 MCP",
+            subtitleEn = "5.2k★ Flutter client · multi-protocol model fetch & MCP",
             category = MobileAgentCategory.LLM_CLIENT,
             packageNames = listOf("com.psyche.kelivo"),
             githubRepo = "Chevey339/kelivo",
-            protocols = listOf("OpenAI", "Anthropic", "Gemini", "MCP"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "Gemini", "Ollama", "MCP"),
             supportsMcp = true,
             supportsQr = false,
-            accentHex = 0xFF0EA5E9,
+            accentHex = 0xFF2E5B9A,
+            iconRes = R.drawable.ic_agent_kelivo,
         ),
         MobileAgentSpec(
             id = "chatbox",
             name = "Chatbox",
             shortCode = "CB",
-            subtitleZh = "42k★ 轻量全平台 · 自定义 OpenAI 兼容网关",
-            subtitleEn = "42k★ lightweight client · custom OpenAI endpoint",
+            subtitleZh = "42k★ 全平台 · 支持 chatbox:// 一键导入与自定义 OpenAI / Claude 网关",
+            subtitleEn = "42k★ client · chatbox:// import & custom OpenAI / Claude gateway",
             category = MobileAgentCategory.LLM_CLIENT,
             packageNames = listOf("xyz.chatboxapp.chatbox"),
             githubRepo = "chatboxai/chatbox",
-            protocols = listOf("OpenAI", "Anthropic"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic"),
             supportsMcp = false,
-            supportsQr = false,
-            accentHex = 0xFF2563EB,
+            supportsQr = true,
+            accentHex = 0xFFE8A444,
+            iconRes = R.drawable.ic_agent_chatbox,
         ),
         MobileAgentSpec(
             id = "botdrop",
             name = "BotDrop / OpenClaw",
             shortCode = "OC",
-            subtitleZh = "免手敲 Termux 的 OpenClaw 自主 Agent 手机宿主",
-            subtitleEn = "GUI host for OpenClaw autonomous agent on Android",
+            subtitleZh = "免手敲 Termux 的 OpenClaw 自主 Agent · openclaw.json 与 onboard 命令",
+            subtitleEn = "GUI host for OpenClaw autonomous agent · openclaw.json",
             category = MobileAgentCategory.CODING_AGENT,
             packageNames = listOf("app.botdrop"),
             githubRepo = "zhixianio/botdrop-android",
             protocols = listOf("OpenAI", "Anthropic"),
             supportsMcp = false,
             supportsQr = false,
-            accentHex = 0xFF059669,
+            accentHex = 0xFFD6453A,
+            iconRes = R.drawable.ic_agent_botdrop,
         ),
         MobileAgentSpec(
             id = "termux",
             name = "Termux CLI",
             shortCode = "TX",
-            subtitleZh = "Claude Code / Codex / OpenCode / Gemini CLI / Pi / SillyTavern",
-            subtitleEn = "Claude Code, Codex, OpenCode, Gemini CLI, Pi, SillyTavern",
+            subtitleZh = "Claude Code / Codex / OpenCode / Gemini CLI / Pi / DSH CLI",
+            subtitleEn = "Claude Code, Codex, OpenCode, Gemini CLI, Pi, DSH CLI",
             category = MobileAgentCategory.CLI_ENV,
             packageNames = listOf("com.termux"),
             githubRepo = "termux/termux-app",
-            protocols = listOf("OpenAI", "Anthropic", "Gemini", "MCP"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "Gemini", "MCP"),
             supportsMcp = true,
             supportsQr = false,
-            accentHex = 0xFF3F3F46,
+            accentHex = 0xFF18181B,
+            iconRes = R.drawable.ic_agent_termux,
         ),
         MobileAgentSpec(
             id = "custom",
             name = "Custom Agent",
             shortCode = "AI",
-            subtitleZh = "Open-AutoGLM / DSHA / Orca / T3 Code 等任意兼容客户端",
-            subtitleEn = "Open-AutoGLM, DSHA, Orca, T3 Code, or any compatible app",
+            subtitleZh = "Open-AutoGLM / ChatterUI / Orca / T3 Code 等任意兼容客户端",
+            subtitleEn = "Open-AutoGLM, ChatterUI, Orca, T3 Code, or any compatible app",
             category = MobileAgentCategory.CUSTOM,
             packageNames = emptyList(),
             githubRepo = "",
-            protocols = listOf("OpenAI", "Anthropic", "Gemini", "MCP"),
+            protocols = listOf("OpenAI", "Responses", "Anthropic", "Gemini", "Ollama", "MCP"),
             supportsMcp = true,
             supportsQr = true,
             accentHex = 0xFF6366F1,
+            iconRes = 0,
         ),
     )
 
@@ -174,10 +186,24 @@ object MobileAgentCatalog {
             false
         }
 
+    fun loadInstalledAppIcon(context: Context, packageName: String?): Drawable? {
+        if (packageName.isNullOrBlank()) return null
+        return runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
+    }
+
     fun launchApp(context: Context, packageName: String): Boolean =
         runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+    fun openDeepLink(context: Context, uri: String): Boolean =
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(intent)
             true
         }.getOrDefault(false)

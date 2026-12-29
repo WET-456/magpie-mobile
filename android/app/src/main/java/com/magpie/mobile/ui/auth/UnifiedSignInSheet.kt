@@ -1,0 +1,905 @@
+package com.magpie.mobile.ui.auth
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.magpie.mobile.MagpieApplication
+import com.magpie.mobile.data.PluginEntryItem
+import com.magpie.mobile.data.PluginListingItem
+import com.magpie.mobile.data.PluginSignInPrompt
+import com.magpie.mobile.data.PluginSubItem
+import com.magpie.mobile.data.SignInState
+import com.magpie.mobile.plugins.PluginMarket
+import com.magpie.mobile.ui.components.MagpieLogoTile
+import com.magpie.mobile.ui.components.PillBadge
+import com.magpie.mobile.ui.components.copyToClipboard
+import com.magpie.mobile.ui.icons.MagpieIconResolver
+import com.magpie.mobile.ui.theme.MagpieMono
+import com.magpie.mobile.ui.theme.MagpieTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+sealed interface SignInTarget {
+    data class Builtin(val id: String, val name: String) : SignInTarget
+    data class Plugin(val sub: PluginSubItem) : SignInTarget
+    data class PluginGroup(
+        val entry: PluginEntryItem,
+        val listing: PluginListingItem? = null,
+        val initialSubs: List<PluginSubItem> = emptyList(),
+    ) : SignInTarget
+}
+
+/**
+ * Unified sign-in sheet for both built-in pure-Go OAuth subscriptions and
+ * community reverse-proxy plugins:
+ * - Automatically warms up Bun and resolves real OpenCode `pid` & `methods` from `/api/providers`
+ *   when opened right after installing a plugin (preventing display-name vs `pid` mismatches).
+ * - Supports multi-subscription plugins (Qoder / Qoder CN / QwenWork, WorkBuddy / WorkBuddy AI),
+ *   multi-method selection, interactive prompt Q&A, keyless 1-tap public auth (OpenCode Zen Free),
+ *   Device Code, OAuth polling, and YunX-style Desktop-UA built-in Auth Browser.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UnifiedSignInSheet(
+    app: MagpieApplication,
+    target: SignInTarget,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var availableSubs by remember(target) {
+        mutableStateOf(
+            when (target) {
+                is SignInTarget.Builtin -> emptyList()
+                is SignInTarget.Plugin -> listOf(target.sub)
+                is SignInTarget.PluginGroup -> target.initialSubs
+            }
+        )
+    }
+    var chosenSub by remember(target) {
+        mutableStateOf<PluginSubItem?>(
+            when (target) {
+                is SignInTarget.Builtin -> null
+                is SignInTarget.Plugin -> target.sub
+                is SignInTarget.PluginGroup -> target.initialSubs.singleOrNull()
+            }
+        )
+    }
+
+    val displayName = when (target) {
+        is SignInTarget.Builtin -> target.name
+        is SignInTarget.Plugin -> (chosenSub ?: target.sub).let { it.name.ifBlank { it.pid } }
+        is SignInTarget.PluginGroup -> chosenSub?.let { it.name.ifBlank { it.pid } }
+            ?: PluginMarket.shownName(target.entry, target.listing)
+    }
+    val targetIcon = when (target) {
+        is SignInTarget.Builtin -> MagpieIconResolver.builtinSubscriptionIcon(target.id)
+        is SignInTarget.Plugin -> (chosenSub ?: target.sub).icon
+        is SignInTarget.PluginGroup -> chosenSub?.icon?.takeIf { it.isNotBlank() && it != "generic" }
+            ?: target.entry.icon.ifBlank { target.listing?.let { PluginMarket.iconOf(it) }.orEmpty() }
+    }
+
+    var warmingUp by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var signInState by remember { mutableStateOf<SignInState?>(null) }
+
+    // Plugin multi-step state
+    var pickedMethod by remember { mutableIntStateOf(-1) }
+    var promptInputs by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var activePrompt by remember { mutableStateOf<PluginSignInPrompt?>(null) }
+    var promptValue by remember { mutableStateOf("") }
+    var askKeyMode by remember { mutableStateOf(false) }
+    var keyOrCookieInput by remember { mutableStateOf("") }
+    var callbackInput by remember { mutableStateOf("") }
+
+    // YunX-style Desktop-UA in-app auth browser state
+    var browserUrl by remember { mutableStateOf<String?>(null) }
+    var browserMode by remember { mutableStateOf(AuthBrowserMode.OAUTH_AUTO) }
+    var fastPollTick by remember { mutableIntStateOf(0) }
+    var customBrowserInput by remember { mutableStateOf("") }
+
+    val webLoginProfile = remember(chosenSub, activePrompt) {
+        val sub = chosenSub
+        if (sub != null) {
+            PluginWebLoginCatalog.find(
+                pid = sub.pid,
+                spec = sub.owningSpec,
+                keysUrl = sub.keysUrl,
+                hintText = "${sub.name} ${activePrompt?.message.orEmpty()}",
+            )
+        } else null
+    }
+    LaunchedEffect(webLoginProfile?.loginUrl) {
+        val defaultUrl = webLoginProfile?.loginUrl.orEmpty()
+        if (customBrowserInput.isBlank() && defaultUrl.isNotBlank()) {
+            customBrowserInput = defaultUrl
+        }
+    }
+
+    fun launchBuiltin(id: String) {
+        scope.launch {
+            busy = true
+            errorMsg = null
+            runCatching { app.api.startSignIn(id) }
+                .onSuccess { st -> signInState = st }
+                .onFailure { errorMsg = it.message ?: "发起登录失败" }
+            busy = false
+        }
+    }
+
+    suspend fun advancePluginMethodSuspend(sub: PluginSubItem, methodIdx: Int, inputs: Map<String, String>) {
+        val label = sub.name.ifBlank { sub.pid }
+        busy = true
+        errorMsg = null
+        activePrompt = null
+        askKeyMode = false
+        val methodMeta = sub.methods.getOrNull(methodIdx)
+        runCatching {
+            app.api.promptPluginSignIn(sub.pid, methodIdx, inputs)
+        }.onSuccess { resp ->
+            if (resp.error.isNotBlank()) {
+                errorMsg = resp.error
+            } else if (resp.prompt != null) {
+                promptInputs = resp.inputs
+                activePrompt = resp.prompt
+                promptValue = ""
+            } else if (methodMeta?.type.equals("api", ignoreCase = true)) {
+                promptInputs = resp.inputs
+                if (methodMeta?.keyless == true || methodMeta?.keyAsked == true) {
+                    runCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs, "") }
+                        .onSuccess {
+                            Toast.makeText(context, "已登录 $label", Toast.LENGTH_SHORT).show()
+                            onDone()
+                        }
+                        .onFailure { errorMsg = it.message ?: "提交登录失败" }
+                } else {
+                    askKeyMode = true
+                }
+            } else {
+                promptInputs = resp.inputs
+                runCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs) }
+                    .onSuccess { st ->
+                        signInState = st
+                        if (st.state == "done") {
+                            Toast.makeText(context, "已登录 $label", Toast.LENGTH_SHORT).show()
+                            onDone()
+                        }
+                    }
+                    .onFailure { errorMsg = it.message ?: "发起插件登录失败" }
+            }
+        }.onFailure {
+            errorMsg = it.message ?: "无法读取登录步骤"
+        }
+        busy = false
+    }
+
+    fun advancePluginMethod(sub: PluginSubItem, methodIdx: Int, inputs: Map<String, String>) {
+        scope.launch { advancePluginMethodSuspend(sub, methodIdx, inputs) }
+    }
+
+    suspend fun beginSubFlow(sub: PluginSubItem) {
+        chosenSub = sub
+        pickedMethod = -1
+        promptInputs = emptyMap()
+        activePrompt = null
+        askKeyMode = false
+        signInState = null
+        errorMsg = null
+        if (sub.methods.isEmpty()) {
+            errorMsg = "该插件没有提供可用的登录方式（可能无需登录或尚未加载完成）"
+            return
+        }
+        if (sub.methods.size == 1) {
+            pickedMethod = 0
+            advancePluginMethodSuspend(sub, 0, emptyMap())
+        }
+    }
+
+    // Auto-start & warm-up resolution
+    LaunchedEffect(target) {
+        when (target) {
+            is SignInTarget.Builtin -> launchBuiltin(target.id)
+            is SignInTarget.Plugin -> {
+                var sub = target.sub
+                if (sub.methods.isEmpty() || sub.pid.isBlank()) {
+                    warmingUp = true
+                    for (attempt in 0 until 8) {
+                        runCatching { app.api.getPlugins() }
+                        val fresh = runCatching { app.api.getProviders().plugins }.getOrDefault(emptyList())
+                        val matched = fresh.firstOrNull {
+                            (sub.pid.isNotBlank() && it.pid.equals(sub.pid, ignoreCase = true)) ||
+                                (sub.name.isNotBlank() && it.name.equals(sub.name, ignoreCase = true)) ||
+                                (sub.owningSpec.isNotBlank() && PluginMarket.samePluginSpec(it.owningSpec, sub.owningSpec))
+                        }
+                        if (matched != null && matched.methods.isNotEmpty()) {
+                            sub = matched
+                            availableSubs = listOf(matched)
+                            break
+                        }
+                        delay(1000)
+                    }
+                    warmingUp = false
+                }
+                beginSubFlow(sub)
+            }
+            is SignInTarget.PluginGroup -> {
+                var subs = target.initialSubs.filter { it.pid.isNotBlank() && it.methods.isNotEmpty() }
+                if (subs.isEmpty()) {
+                    warmingUp = true
+                    var latestErr = ""
+                    for (attempt in 0 until 10) {
+                        val plResp = runCatching { app.api.getPlugins() }.getOrNull()
+                        val liveEntry = plResp?.plugins?.firstOrNull {
+                            it.spec == target.entry.spec || PluginMarket.samePluginSpec(it.spec, target.entry.spec)
+                        } ?: target.entry
+                        if (liveEntry.error.isNotBlank()) latestErr = liveEntry.error
+                        val provResp = runCatching { app.api.getProviders() }.getOrNull()
+                        val found = PluginMarket.subsOf(liveEntry, target.listing, provResp?.plugins.orEmpty())
+                            .filter { it.pid.isNotBlank() }
+                        if (found.isNotEmpty()) {
+                            subs = found
+                            break
+                        }
+                        if (liveEntry.named && attempt >= 2) break
+                        delay(1000)
+                    }
+                    warmingUp = false
+                    if (subs.isEmpty()) {
+                        errorMsg = latestErr.ifBlank { "插件未注册可登录的订阅服务，请稍后刷新重试。" }
+                        return@LaunchedEffect
+                    }
+                }
+                availableSubs = subs
+                if (subs.size == 1) {
+                    beginSubFlow(subs[0])
+                } else {
+                    chosenSub = null
+                }
+            }
+        }
+    }
+
+    // Poll OAuth / device-code session (faster while in-app Desktop-UA browser is open or after callback!)
+    LaunchedEffect(signInState?.id, signInState?.state, browserUrl, fastPollTick) {
+        val st = signInState ?: return@LaunchedEffect
+        if (st.id.isBlank() || st.state == "done" || st.state == "failed" || st.state == "canceled") return@LaunchedEffect
+        var burstLeft = if (fastPollTick > 0) 15 else 0
+        while (true) {
+            val waitMs = when {
+                burstLeft > 0 -> {
+                    burstLeft--
+                    450L
+                }
+                browserUrl != null -> 1_200L
+                else -> 2_000L
+            }
+            delay(waitMs)
+            val polled = runCatching { app.api.pollSignIn(st.id) }.getOrNull() ?: continue
+            signInState = polled
+            if (polled.state == "done") {
+                Toast.makeText(context, "登录成功：${polled.user.ifBlank { displayName }}", Toast.LENGTH_SHORT).show()
+                browserUrl = null
+                onDone()
+                break
+            }
+            if (polled.state == "failed" || polled.state == "canceled") {
+                if (polled.error.isNotBlank()) errorMsg = polled.error
+                break
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.card,
+        contentColor = c.fg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MagpieLogoTile(
+                    icon = targetIcon,
+                    size = 42.dp,
+                    container = c.card2,
+                    monogram = displayName.take(2),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "登录 $displayName",
+                        color = c.fg,
+                        fontSize = 18.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (availableSubs.size > 1 && chosenSub != null) {
+                        Text(
+                            text = "点击切换其他订阅服务",
+                            color = c.accent,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clickable {
+                                chosenSub = null
+                                pickedMethod = -1
+                                activePrompt = null
+                                askKeyMode = false
+                                signInState = null
+                                errorMsg = null
+                            },
+                        )
+                    }
+                }
+            }
+
+            chosenSub?.takeIf { it.risk }?.let { risky ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.amberSoft)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = risky.riskNote.ifBlank { "提示：该平台可能限制第三方客户端调用，建议合理控制调用频率。" },
+                        color = c.amber,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+
+            if (!errorMsg.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.redSoft)
+                        .padding(12.dp),
+                ) {
+                    Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp)
+                }
+            }
+
+            if (warmingUp || (busy && signInState == null && activePrompt == null && !askKeyMode)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (warmingUp) "正在唤醒插件并读取登录配置…" else "正在准备登录流程…",
+                        color = c.muted,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            }
+
+            // Step 0: Multi-subscription chooser (e.g., Qoder / Qoder CN / QwenWork, WorkBuddy / WorkBuddy AI)
+            if (!warmingUp && chosenSub == null && availableSubs.size > 1) {
+                Text("选择要登录的订阅服务", color = c.muted, fontSize = 13.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    availableSubs.forEach { sub ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = c.card2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !busy) {
+                                    scope.launch { beginSubFlow(sub) }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MagpieLogoTile(
+                                    icon = sub.icon,
+                                    size = 36.dp,
+                                    container = c.card,
+                                    monogram = sub.name.ifBlank { sub.pid }.take(2),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = sub.name.ifBlank { sub.pid },
+                                        color = c.fg,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = if (sub.models > 0) "${sub.models} 个模型 · ${sub.pid}" else sub.pid,
+                                        color = c.muted,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = MagpieMono,
+                                    )
+                                }
+                                if (sub.signedIn) {
+                                    PillBadge("已登录", bg = c.greenSoft, fg = c.green)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val activeSub = chosenSub
+
+            // Step 1: Multi-method chooser for the selected subscription
+            if (activeSub != null && pickedMethod < 0 && activeSub.methods.size > 1) {
+                Text("选择登录方式", color = c.muted, fontSize = 13.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    activeSub.methods.forEachIndexed { idx, method ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = c.card2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    pickedMethod = idx
+                                    advancePluginMethod(activeSub, idx, emptyMap())
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = method.label.ifBlank { if (method.type == "api") "密钥 / Cookie 登录" else "网页 OAuth 登录" },
+                                        color = c.fg,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = when {
+                                            method.keyless -> "免填密钥 · 一键启用公共或内置凭证"
+                                            method.type == "api" -> "支持内置桌面 UA 浏览器提取 Cookie 或直接粘贴"
+                                            else -> "支持桌面 UA 内置浏览器与系统浏览器"
+                                        },
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Step 2: Interactive plugin prompt question
+            if (activeSub != null && activePrompt != null) {
+                val p = activePrompt!!
+                Text(p.message.ifBlank { p.key }, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (p.type == "select" && p.options.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        p.options.forEach { opt ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = c.card2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !busy) {
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                app.api.promptPluginSignIn(activeSub.pid, pickedMethod, promptInputs, p.key, opt.value)
+                                            }.onSuccess { r ->
+                                                if (r.error.isNotBlank()) errorMsg = r.error
+                                                else advancePluginMethodSuspend(activeSub, pickedMethod, r.inputs)
+                                            }.onFailure { errorMsg = it.message }
+                                            busy = false
+                                        }
+                                    },
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(opt.label.ifBlank { opt.value }, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    if (opt.hint.isNotBlank()) {
+                                        Text(opt.hint, color = c.muted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = promptValue,
+                        onValueChange = { promptValue = it },
+                        placeholder = { Text(p.placeholder.ifBlank { "输入内容或使用桌面浏览器自动获取…" }, fontSize = 13.sp) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (PluginWebLoginCatalog.looksLikeWebCredentialPrompt(p.key, p.message) || webLoginProfile != null) {
+                        OutlinedTextField(
+                            value = customBrowserInput,
+                            onValueChange = { customBrowserInput = it },
+                            placeholder = { Text("登录网址（留空则使用官方默认地址）", fontSize = 12.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                val raw = customBrowserInput.trim().ifBlank { webLoginProfile?.loginUrl.orEmpty() }
+                                if (raw.isNotBlank()) {
+                                    val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+                                    browserMode = AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
+                                    browserUrl = normalized
+                                }
+                            },
+                            enabled = !busy && (customBrowserInput.isNotBlank() || webLoginProfile != null),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("桌面 UA 浏览器登录（自动获取并提交）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                errorMsg = null
+                                runCatching {
+                                    app.api.promptPluginSignIn(activeSub.pid, pickedMethod, promptInputs, p.key, promptValue.trim())
+                                }.onSuccess { r ->
+                                    if (r.error.isNotBlank()) errorMsg = r.error
+                                    else advancePluginMethodSuspend(activeSub, pickedMethod, r.inputs)
+                                }.onFailure { errorMsg = it.message }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && promptValue.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("下一步")
+                    }
+                }
+            }
+
+            // Step 3: API Key / Cookie input (with YunX-style Desktop-UA Cookie extractor)
+            if (activeSub != null && askKeyMode) {
+                val methodMeta = activeSub.methods.getOrNull(pickedMethod)
+                Text(
+                    text = methodMeta?.label?.ifBlank { "粘贴 Token 或登录 Cookie" } ?: "粘贴 Token 或登录 Cookie",
+                    color = c.fg2,
+                    fontSize = 13.5.sp,
+                )
+                OutlinedTextField(
+                    value = keyOrCookieInput,
+                    onValueChange = { keyOrCookieInput = it },
+                    placeholder = { Text(methodMeta?.placeholder?.ifBlank { "sk-... 或 Cookie 字符串" } ?: "粘贴凭证…", fontSize = 13.sp) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = customBrowserInput,
+                    onValueChange = { customBrowserInput = it },
+                    placeholder = { Text("可选：输入登录网址，用桌面 UA 浏览器提取 Cookie", fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val raw = customBrowserInput.trim().ifBlank { webLoginProfile?.loginUrl.orEmpty() }
+                            val urlToOpen = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+                            browserMode = AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
+                            browserUrl = urlToOpen
+                        },
+                        enabled = customBrowserInput.isNotBlank() || webLoginProfile != null,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("桌面自动取态", fontSize = 12.5.sp)
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                errorMsg = null
+                                runCatching {
+                                    app.api.startPluginSignIn(activeSub.pid, pickedMethod, promptInputs, keyOrCookieInput.trim())
+                                }.onSuccess {
+                                    Toast.makeText(context, "已登录 $displayName", Toast.LENGTH_SHORT).show()
+                                    onDone()
+                                }.onFailure {
+                                    errorMsg = it.message ?: "提交失败"
+                                }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && keyOrCookieInput.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("确认提交", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            // Step 4: Active OAuth / Device-Code session
+            signInState?.let { st ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = c.card2,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = when (st.state) {
+                                "waiting" -> "等待完成授权…"
+                                "installing" -> "正在准备运行环境…"
+                                "done" -> "已完成授权"
+                                "failed" -> "授权失败"
+                                else -> "状态：${st.state}"
+                            },
+                            color = c.fg,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (st.instructions.isNotBlank()) {
+                            Text(st.instructions, color = c.muted, fontSize = 12.5.sp)
+                        }
+                        if (st.code.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.card)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("授权码", color = c.muted, fontSize = 12.5.sp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = st.code,
+                                    color = c.accent,
+                                    fontSize = 18.sp,
+                                    fontFamily = MagpieMono,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { copyToClipboard(context, "Device Code", st.code, "已复制授权码") },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        if (st.url.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    browserMode = AuthBrowserMode.OAUTH_AUTO
+                                    browserUrl = st.url
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("使用内置桌面 UA 浏览器登录（自动完成）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedButton(
+                                onClick = { openExternalAuthBrowser(context, st.url) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("改用系统浏览器（如 Google 账号登录）", fontSize = 12.5.sp)
+                            }
+                        }
+
+                        if (st.pasteCallback || st.pasteCode || st.pasteKey) {
+                            OutlinedTextField(
+                                value = callbackInput,
+                                onValueChange = { callbackInput = it },
+                                placeholder = { Text("粘贴回调 URL、授权码或提取到的 Cookie…", fontSize = 12.5.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { app.api.submitSignInCallback(st.id, callbackInput.trim()) }
+                                            .onSuccess {
+                                                callbackInput = ""
+                                                Toast.makeText(context, "已提交授权凭证", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { errorMsg = it.message ?: "提交失败" }
+                                    }
+                                },
+                                enabled = callbackInput.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("提交授权结果", fontSize = 13.sp)
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    runCatching { app.api.cancelSignIn(st.id) }
+                                    onDismiss()
+                                }
+                            }) {
+                                Text("取消登录", color = c.muted, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // YunX-grade in-app Desktop-UA Auth Browser overlay
+    browserUrl?.let { targetUrl ->
+        val currentSub = chosenSub
+        val currentPrompt = activePrompt
+        val hasStrictAuthProfile = webLoginProfile != null && (
+            webLoginProfile.requiredCookieKeys.isNotEmpty() ||
+                webLoginProfile.localStorageKeys.isNotEmpty()
+            )
+        DesktopAuthBrowserDialog(
+            url = targetUrl,
+            title = displayName,
+            mode = browserMode,
+            autoDetectEnabled = currentPrompt != null || hasStrictAuthProfile,
+            profile = webLoginProfile,
+            oauthStatusText = when (signInState?.state) {
+                "waiting" -> "登录后将自动同步授权，无需手动点击"
+                "done" -> "授权成功！"
+                else -> ""
+            },
+            oauthDone = signInState?.state == "done",
+            onFastPollNeeded = { fastPollTick++ },
+            onCallbackCaptured = { cbUrl ->
+                val sid = signInState?.id
+                if (!sid.isNullOrBlank()) {
+                    scope.launch {
+                        runCatching { app.api.submitSignInCallback(sid, cbUrl) }
+                        fastPollTick++
+                    }
+                }
+                callbackInput = cbUrl
+            },
+            onAutoValidateCredential = if (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && currentSub != null) {
+                { credential ->
+                    when {
+                        currentPrompt != null -> {
+                            val r = runCatching {
+                                app.api.promptPluginSignIn(currentSub.pid, pickedMethod, promptInputs, currentPrompt.key, credential)
+                            }.getOrNull()
+                            if (r == null || r.error.isNotBlank()) {
+                                false
+                            } else if (r.prompt != null) {
+                                promptInputs = r.inputs
+                                activePrompt = r.prompt
+                                promptValue = ""
+                                true
+                            } else {
+                                promptInputs = r.inputs
+                                val methodMeta = currentSub.methods.getOrNull(pickedMethod)
+                                if (methodMeta?.type.equals("api", ignoreCase = true)) {
+                                    val ok = runCatching {
+                                        app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs, "")
+                                    }.isSuccess
+                                    if (ok) activePrompt = null
+                                    ok
+                                } else {
+                                    val st = runCatching {
+                                        app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs)
+                                    }.getOrNull()
+                                    if (st != null) {
+                                        activePrompt = null
+                                        signInState = st
+                                        st.state == "done"
+                                    } else false
+                                }
+                            }
+                        }
+                        askKeyMode -> {
+                            val ok = runCatching {
+                                app.api.startPluginSignIn(currentSub.pid, pickedMethod, promptInputs, credential)
+                            }.isSuccess
+                            if (ok) askKeyMode = false
+                            ok
+                        }
+                        else -> false
+                    }
+                }
+            } else null,
+            onCredentialAccepted = {
+                if (activePrompt == null) {
+                    onDone()
+                }
+            },
+            onDismiss = { browserUrl = null },
+        )
+    }
+}

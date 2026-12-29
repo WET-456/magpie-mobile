@@ -20,6 +20,29 @@ class MagpiePreferences(context: Context) {
     private val _runMode = MutableStateFlow(readRunMode())
     val runMode: StateFlow<RunMode> = _runMode.asStateFlow()
 
+    // Customizable bottom navigation tabs (initial 4 tabs: Agent, Providers, Usage, Settings;
+    // users can optionally toggle Routing / Plugins / Masking onto the bottom bar in Settings).
+    private val _showRoutingTab = MutableStateFlow(sp.getBoolean(KEY_TAB_ROUTING, false))
+    val showRoutingTab: StateFlow<Boolean> = _showRoutingTab.asStateFlow()
+
+    private val _showPluginsTab = MutableStateFlow(sp.getBoolean(KEY_TAB_PLUGINS, false))
+    val showPluginsTab: StateFlow<Boolean> = _showPluginsTab.asStateFlow()
+
+    private val _showMaskingTab = MutableStateFlow(sp.getBoolean(KEY_TAB_MASKING, false))
+    val showMaskingTab: StateFlow<Boolean> = _showMaskingTab.asStateFlow()
+
+    // Selective plugin display: hide desktop-only / Agent-kind plugins by default;
+    // reveal only when user explicitly opts in.
+    private val _showDesktopAgentPlugins = MutableStateFlow(sp.getBoolean(KEY_SHOW_DESKTOP_PLUGINS, false))
+    val showDesktopAgentPlugins: StateFlow<Boolean> = _showDesktopAgentPlugins.asStateFlow()
+
+    // Home screen minimal Agent visibility (explicitly enabled / disabled agents).
+    private val _pinnedAgentIds = MutableStateFlow(readCsvSet(KEY_PINNED_AGENTS))
+    val pinnedAgentIds: StateFlow<Set<String>> = _pinnedAgentIds.asStateFlow()
+
+    private val _disabledAgentIds = MutableStateFlow(readCsvSet(KEY_DISABLED_AGENTS))
+    val disabledAgentIds: StateFlow<Set<String>> = _disabledAgentIds.asStateFlow()
+
     var webKey: String
         get() {
             val existing = sp.getString(KEY_WEB_KEY, null)
@@ -86,6 +109,53 @@ class MagpiePreferences(context: Context) {
         _runMode.value = mode
     }
 
+    fun setShowRoutingTab(show: Boolean) {
+        sp.edit().putBoolean(KEY_TAB_ROUTING, show).apply()
+        _showRoutingTab.value = show
+    }
+
+    fun setShowPluginsTab(show: Boolean) {
+        sp.edit().putBoolean(KEY_TAB_PLUGINS, show).apply()
+        _showPluginsTab.value = show
+    }
+
+    fun setShowMaskingTab(show: Boolean) {
+        sp.edit().putBoolean(KEY_TAB_MASKING, show).apply()
+        _showMaskingTab.value = show
+    }
+
+    fun setShowDesktopAgentPlugins(show: Boolean) {
+        sp.edit().putBoolean(KEY_SHOW_DESKTOP_PLUGINS, show).apply()
+        _showDesktopAgentPlugins.value = show
+    }
+
+    fun setAgentPinned(agentId: String, pinned: Boolean) {
+        val nextPinned = if (pinned) _pinnedAgentIds.value + agentId else _pinnedAgentIds.value - agentId
+        val nextDisabled = if (pinned) _disabledAgentIds.value - agentId else _disabledAgentIds.value
+        writeCsvSet(KEY_PINNED_AGENTS, nextPinned)
+        writeCsvSet(KEY_DISABLED_AGENTS, nextDisabled)
+        _pinnedAgentIds.value = nextPinned
+        _disabledAgentIds.value = nextDisabled
+    }
+
+    fun setAgentHomeActive(agentId: String, active: Boolean) {
+        if (active) {
+            val nextPinned = _pinnedAgentIds.value + agentId
+            val nextDisabled = _disabledAgentIds.value - agentId
+            writeCsvSet(KEY_PINNED_AGENTS, nextPinned)
+            writeCsvSet(KEY_DISABLED_AGENTS, nextDisabled)
+            _pinnedAgentIds.value = nextPinned
+            _disabledAgentIds.value = nextDisabled
+        } else {
+            val nextPinned = _pinnedAgentIds.value - agentId
+            val nextDisabled = _disabledAgentIds.value + agentId
+            writeCsvSet(KEY_PINNED_AGENTS, nextPinned)
+            writeCsvSet(KEY_DISABLED_AGENTS, nextDisabled)
+            _pinnedAgentIds.value = nextPinned
+            _disabledAgentIds.value = nextDisabled
+        }
+    }
+
     fun agentCallerKeyId(agentId: String): String =
         sp.getString("agent_key_id_$agentId", "") ?: ""
 
@@ -107,10 +177,21 @@ class MagpiePreferences(context: Context) {
     }
 
     fun isAgentEnabled(agentId: String): Boolean =
-        sp.getBoolean("agent_enabled_$agentId", false)
+        agentId in _pinnedAgentIds.value && agentId !in _disabledAgentIds.value
 
     fun setAgentEnabled(agentId: String, enabled: Boolean) {
-        sp.edit().putBoolean("agent_enabled_$agentId", enabled).apply()
+        setAgentHomeActive(agentId, enabled)
+    }
+
+    private fun readCsvSet(key: String): Set<String> =
+        (sp.getString(key, "") ?: "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    private fun writeCsvSet(key: String, values: Set<String>) {
+        sp.edit().putString(key, values.sorted().joinToString(",")).apply()
     }
 
     private fun readThemeMode(): ThemeMode =
@@ -132,5 +213,11 @@ class MagpiePreferences(context: Context) {
         private const val KEY_LANG = "language"
         private const val KEY_WAKE_LOCK = "keep_wake_lock"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
+        private const val KEY_TAB_ROUTING = "tab_show_routing"
+        private const val KEY_TAB_PLUGINS = "tab_show_plugins"
+        private const val KEY_TAB_MASKING = "tab_show_masking"
+        private const val KEY_SHOW_DESKTOP_PLUGINS = "show_desktop_agent_plugins"
+        private const val KEY_PINNED_AGENTS = "pinned_home_agents"
+        private const val KEY_DISABLED_AGENTS = "disabled_home_agents"
     }
 }

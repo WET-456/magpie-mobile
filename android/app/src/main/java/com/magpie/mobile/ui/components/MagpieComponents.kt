@@ -2,26 +2,40 @@ package com.magpie.mobile.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,19 +48,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.OpenInBrowser
-import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -59,12 +72,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -73,9 +92,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import com.magpie.mobile.R
-import com.magpie.mobile.core.DaemonPhase
-import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.plugins.QuotaMeterModel
+import com.magpie.mobile.plugins.QuotaPaceKind
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 
@@ -85,22 +103,77 @@ fun copyToClipboard(context: Context, label: String, text: String, toast: String
     Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
 }
 
+/**
+ * Single clean Orca / T3 Code style page header (no redundant double status bar).
+ */
+@Composable
+fun ScreenHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    leading: (@Composable () -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(6.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = c.fg,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = c.muted,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            content = actions,
+        )
+    }
+}
+
+/**
+ * T3 Code Mobile / Orca Mobile borderless rounded white card surface on soft gray canvas.
+ */
 @Composable
 fun MagpieCard(
     modifier: Modifier = Modifier,
     backgroundColor: Color = MagpieTheme.colors.card,
+    cornerRadius: Dp = 20.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val c = MagpieTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier
+            ),
         shape = shape,
         color = backgroundColor,
-        border = BorderStroke(0.8.dp, c.line),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -109,17 +182,109 @@ fun MagpieCard(
 }
 
 @Composable
-fun MagpieCardDivider() {
+fun MagpieCardDivider(indentStart: Dp = 0.dp) {
     HorizontalDivider(
+        modifier = Modifier.padding(start = indentStart),
         color = MagpieTheme.colors.line2,
-        thickness = 0.8.dp,
+        thickness = 0.7.dp,
+    )
+}
+
+/**
+ * Clean Orca-style grouped list row (icon + title + optional subtitle + trailing value/chevron).
+ */
+@Composable
+fun GroupedListRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = MagpieTheme.colors.fg,
+    trailingText: String? = null,
+    showChevron: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = c.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = trailingText,
+                color = c.muted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        } else if (showChevron) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = c.faint,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun SectionHeaderText(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        color = MagpieTheme.colors.muted,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
     )
 }
 
 enum class DotKind { OK, WARN, ERROR, IDLE, LIVE }
 
 /**
- * Colorblind-safe status dot matching Magpie's app.css (--x-mark draws an X for errors).
+ * Colorblind-safe status dot (draws an X for errors).
  */
 @Composable
 fun StatusDot(
@@ -133,7 +298,7 @@ fun StatusDot(
         val a by tr.animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,
-            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
             label = "alpha",
         )
         a
@@ -168,14 +333,14 @@ fun PillBadge(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(CircleShape)
             .background(bg)
-            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
             color = fg,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = if (mono) MagpieMono else null,
             maxLines = 1,
@@ -185,7 +350,7 @@ fun PillBadge(
 }
 
 /**
- * Segmented control with flat pill track and elevated thumb (follows Magpie's segsOO style).
+ * T3 Code Mobile full-pill segmented control (soft gray pill track + pure white active pill, zero border).
  */
 @Composable
 fun <T> SegmentedControl(
@@ -193,35 +358,37 @@ fun <T> SegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val c = MagpieTheme.colors
+    val pad = if (compact) 3.dp else 4.dp
+    val vPad = if (compact) 6.dp else 9.dp
+    val fontSize = if (compact) 12.5.sp else 13.5.sp
+
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CircleShape)
             .background(c.segTrack)
-            .padding(3.dp),
+            .padding(pad),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEach { (value, label) ->
             val isOn = value == selected
+            val interaction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(7.5.dp))
+                    .clip(CircleShape)
                     .background(if (isOn) c.segThumb else Color.Transparent)
-                    .border(
-                        width = if (isOn) 0.5.dp else 0.dp,
-                        color = if (isOn) c.line else Color.Transparent,
-                        shape = RoundedCornerShape(7.5.dp),
-                    )
-                    .clickable { onSelect(value) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
+                    .padding(vertical = vPad, horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     color = if (isOn) c.fg else c.muted,
-                    fontSize = 12.sp,
+                    fontSize = fontSize,
                     fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -231,112 +398,368 @@ fun <T> SegmentedControl(
     }
 }
 
+/**
+ * Authentic mobile Agent app icon:
+ * 1. If the app is installed on this phone, renders its real Android launcher icon via PackageManager.
+ * 2. Otherwise renders the bundled official app icon (`R.drawable.ic_agent_*`).
+ * 3. For `Custom Agent` (no single app), renders a crisp tinted hub tile.
+ */
+@Composable
+fun MobileAgentIcon(
+    @DrawableRes iconRes: Int,
+    installedPackage: String?,
+    accent: Color,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val shape = RoundedCornerShape((size.value * 0.26f).dp)
+    val installedBitmap = remember(installedPackage) {
+        if (installedPackage.isNullOrBlank()) null
+        else runCatching {
+            context.packageManager.getApplicationIcon(installedPackage).toBitmap(width = 160, height = 160)
+        }.getOrNull()
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(if (iconRes == 0 && installedBitmap == null) accent.copy(alpha = 0.14f) else c.pill)
+            .border(0.6.dp, c.line.copy(alpha = if (c.isDark) 0.5f else 0.75f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            installedBitmap != null -> Image(
+                bitmap = installedBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size),
+            )
+            iconRes != 0 -> Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size),
+            )
+            else -> Icon(
+                imageVector = Icons.Outlined.Hub,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(size * 0.52f),
+            )
+        }
+    }
+}
+
+/**
+ * Monogram tile in the same rounded-square `pm-logo` language as [MagpieLogoTile].
+ */
 @Composable
 fun MonogramBadge(
     text: String,
     accent: Color,
-    size: Dp = 34.dp,
+    size: Dp = 36.dp,
 ) {
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(10.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(0.6.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape((size.value * 0.28f).dp))
+            .background(accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text.take(2).uppercase(),
             color = accent,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * 0.34f).sp,
+            fontWeight = FontWeight.SemiBold,
             fontFamily = MagpieMono,
         )
     }
 }
 
+/**
+ * Exact T3 Code Mobile subscription quota meter:
+ * - Soft lavender fill showing remaining quota (left-to-right)
+ * - Diagonal hatched track for consumed portion
+ * - Crisp vertical pace marker tick showing remaining time share
+ * - Reset countdown + pace indicator caption underneath
+ */
 @Composable
-fun TopStatusBar(
-    status: DaemonStatus,
-    onOpenQr: () -> Unit,
-    onOpenConsole: () -> Unit,
+fun T3QuotaBarRow(
+    title: String,
+    meter: QuotaMeterModel,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     val c = MagpieTheme.colors
-    val context = LocalContext.current
-    val shortAddr = status.gatewayUrl.removePrefix("http://").removePrefix("https://")
-    val dotKind = when (status.phase) {
-        DaemonPhase.RUNNING -> DotKind.LIVE
-        DaemonPhase.STARTING -> DotKind.WARN
-        DaemonPhase.ERROR -> DotKind.ERROR
-        DaemonPhase.STOPPED -> DotKind.IDLE
-    }
-
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.bg)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 8.dp),
     ) {
-        Icon(
-            painter = painterResource(id = R.drawable.ic_stat_magpie),
-            contentDescription = "Magpie",
-            tint = c.fg,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = "magpie",
-            color = c.fg,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.3).sp,
-        )
-        if (status.isRemote) {
-            Spacer(Modifier.width(6.dp))
-            PillBadge("远程", bg = c.accentSoft, fg = c.accent)
-        }
-        Spacer(Modifier.weight(1f))
-
-        // Live Orca/T3-style gateway capsule
         Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(c.card)
-                .border(0.8.dp, c.line, CircleShape)
-                .clickable {
-                    copyToClipboard(context, "Gateway URL", "${status.gatewayUrl}/v1", "已复制网关地址")
-                }
-                .padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusDot(kind = dotKind, size = 7.dp)
-            Spacer(Modifier.width(6.dp))
             Text(
-                text = if (status.phase == DaemonPhase.STARTING) "启动中…" else shortAddr.take(18),
-                color = c.fg2,
-                fontSize = 11.sp,
-                fontFamily = MagpieMono,
+                text = title.ifBlank { "Quota" },
+                color = c.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = meter.rightLabel,
+                color = c.fg,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+            if (onClick != null) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = c.faint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
 
-        IconButton(onClick = onOpenQr, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.QrCode2, contentDescription = "QR", tint = c.fg2, modifier = Modifier.size(19.dp))
+        if (!meter.isTextOnly) {
+            Spacer(Modifier.height(8.dp))
+            val fillFrac = (meter.remainingPercent / 100.0).toFloat().coerceIn(0f, 1f)
+            val tickFrac = meter.remainingTimePercent?.let { (it / 100.0).toFloat().coerceIn(0.02f, 0.98f) }
+            val fillColor = when {
+                meter.remainingPercent <= 10.0 -> c.red
+                meter.remainingPercent <= 25.0 -> c.amber
+                else -> c.quotaFill
+            }
+            val trackBg = c.quotaTrack
+            val hatchColor = c.quotaHatch
+            val tickColor = c.fg
+            val haloColor = c.card
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+            ) {
+                val h = size.height
+                val w = size.width
+                val barH = 7.dp.toPx()
+                val top = (h - barH) / 2f
+                val rad = barH / 2f
+
+                val trackPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = 0f,
+                            top = top,
+                            right = w,
+                            bottom = top + barH,
+                            cornerRadius = CornerRadius(rad, rad),
+                        )
+                    )
+                }
+                clipPath(trackPath) {
+                    drawRect(color = trackBg, topLeft = Offset(0f, top), size = Size(w, barH))
+                    // Diagonal hatched lines for the unfilled portion
+                    val step = 6.dp.toPx()
+                    val strokeW = 1.4.dp.toPx()
+                    var x = -barH
+                    while (x < w + barH) {
+                        drawLine(
+                            color = hatchColor,
+                            start = Offset(x, top + barH),
+                            end = Offset(x + barH, top),
+                            strokeWidth = strokeW,
+                        )
+                        x += step
+                    }
+                    // Remaining quota fill from left
+                    if (fillFrac > 0f) {
+                        drawRoundRect(
+                            color = fillColor,
+                            topLeft = Offset(0f, top),
+                            size = Size(w * fillFrac, barH),
+                            cornerRadius = CornerRadius(rad, rad),
+                        )
+                    }
+                }
+
+                // Vertical pace tick showing where remaining time stands
+                if (tickFrac != null) {
+                    val tx = (w * tickFrac).coerceIn(3.dp.toPx(), w - 3.dp.toPx())
+                    val tickTop = top - 1.5.dp.toPx()
+                    val tickBottom = top + barH + 1.5.dp.toPx()
+                    drawLine(
+                        color = haloColor,
+                        start = Offset(tx, tickTop),
+                        end = Offset(tx, tickBottom),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(tx, tickTop + 0.5.dp.toPx()),
+                        end = Offset(tx, tickBottom - 0.5.dp.toPx()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
         }
-        IconButton(onClick = onOpenConsole, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.OpenInBrowser, contentDescription = "Web Console", tint = c.fg2, modifier = Modifier.size(19.dp))
+
+        if (meter.resetCaptionZh.isNotBlank() || meter.paceLabelZh.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = meter.resetCaptionZh,
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier.weight(1f),
+                )
+                if (meter.paceLabelZh.isNotBlank()) {
+                    Text(
+                        text = meter.paceLabelZh,
+                        color = when (meter.paceKind) {
+                            QuotaPaceKind.FAST -> c.amber
+                            QuotaPaceKind.SLOW -> c.muted
+                            else -> c.muted
+                        },
+                        fontSize = 12.sp,
+                    )
+                }
+            }
         }
     }
 }
+
+/**
+ * Sleek compact Orca / T3 Code mobile pill search bar (fixed 40.dp height, single-line placeholder).
+ */
+@Composable
+fun PillSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = MagpieTheme.colors
+    Surface(
+        shape = CircleShape,
+        color = c.pill,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 13.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = c.muted,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = c.muted,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = c.fg,
+                        fontSize = 13.5.sp,
+                    ),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (value.isNotBlank()) {
+                IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "清空",
+                        tint = c.muted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Saves a crisp white-bordered QR PNG directly to the device gallery (`Pictures/Magpie`) so
+ * single-phone users can import into apps like RikkaHub via "从相册选择二维码".
+ */
+fun saveQrCodeToGallery(context: Context, payload: String, filePrefix: String = "magpie_qr"): Boolean =
+    runCatching {
+        val qrSize = 600
+        val pad = 48
+        val qr = generateQrBitmap(payload, qrSize) ?: return false
+        val framed = Bitmap.createBitmap(qrSize + pad * 2, qrSize + pad * 2, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(framed)
+        canvas.drawColor(AndroidColor.WHITE)
+        canvas.drawBitmap(qr, pad.toFloat(), pad.toFloat(), null)
+
+        val fileName = "${filePrefix}_${System.currentTimeMillis()}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Magpie")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            framed.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        framed.recycle()
+        qr.recycle()
+        true
+    }.getOrDefault(false)
 
 @Composable
 fun QrCodeDialog(
     title: String,
     payload: String,
     subtitle: String = "",
+    filePrefix: String = "magpie_qr",
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -345,9 +768,8 @@ fun QrCodeDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             color = c.card,
-            border = BorderStroke(0.8.dp, c.line),
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -357,39 +779,51 @@ fun QrCodeDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(title, color = c.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = c.muted, modifier = Modifier.size(18.dp))
+                    Text(title, color = c.fg, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = c.muted, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 if (bitmap != null) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(Color.White)
-                            .padding(12.dp),
+                            .padding(14.dp),
                     ) {
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "QR Code",
-                            modifier = Modifier.size(210.dp),
+                            modifier = Modifier.size(216.dp),
                         )
                     }
                 }
                 if (subtitle.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
-                    Text(subtitle, color = c.muted, fontSize = 12.sp, fontFamily = MagpieMono, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, color = c.muted, fontSize = 11.5.sp, fontFamily = MagpieMono, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val saved = saveQrCodeToGallery(context, payload, filePrefix)
+                        Toast.makeText(
+                            context,
+                            if (saved) "已保存到相册 Pictures/Magpie" else "保存失败，请直接截屏或复制内容",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("存相册", fontSize = 13.sp)
+                    }
                     TextButton(onClick = { copyToClipboard(context, title, payload) }) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("复制内容")
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制", fontSize = 13.sp)
                     }
                     TextButton(onClick = onDismiss) {
-                        Text("关闭")
+                        Text("关闭", fontSize = 13.sp)
                     }
                 }
             }
@@ -441,84 +875,103 @@ fun ModelPickerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.card,
         contentColor = c.fg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
         ) {
-            Text(title, color = c.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
+            Text(title, color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            PillSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索模型或路由组…", color = c.muted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.line,
-                    focusedContainerColor = c.card2,
-                    unfocusedContainerColor = c.card2,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "搜索模型或路由组…",
             )
-            Spacer(Modifier.height(10.dp))
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp),
-            ) {
-                items(filtered, key = { it.id }) { opt ->
-                    val isSel = opt.id == current
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSel) c.accentSoft else Color.Transparent)
-                            .clickable {
-                                onPick(opt.id)
-                                onDismiss()
+            Spacer(Modifier.height(12.dp))
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (options.isEmpty()) "请先在「供应商」添加账号或 API Key" else "没有匹配的模型",
+                        color = c.muted,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp),
+                ) {
+                    items(filtered, key = { it.id }) { opt ->
+                        val isSel = opt.id == current
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSel) c.accentSoft else Color.Transparent)
+                                .clickable {
+                                    onPick(opt.id)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = opt.label,
+                                    color = if (isSel) c.accent else c.fg,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (opt.group.isNotBlank()) append(opt.group).append(" · ")
+                                        append(opt.id)
+                                    },
+                                    color = c.muted,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = MagpieMono,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = opt.label,
-                                color = if (isSel) c.accent else c.fg,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = buildString {
-                                    if (opt.group.isNotBlank()) append(opt.group).append(" · ")
-                                    append(opt.id)
-                                },
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                fontFamily = MagpieMono,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (opt.isFree) {
-                            Spacer(Modifier.width(6.dp))
-                            PillBadge("免费", bg = c.greenSoft, fg = c.green)
-                        }
-                        if (opt.note.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            PillBadge(opt.note)
+                            if (opt.isFree) {
+                                Spacer(Modifier.width(6.dp))
+                                PillBadge("免费", bg = c.greenSoft, fg = c.green)
+                            }
+                            if (opt.note.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                PillBadge(opt.note)
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+fun magpieSwitchColors(): SwitchColors {
+    val c = MagpieTheme.colors
+    return SwitchDefaults.colors(
+        checkedThumbColor = c.onInk,
+        checkedTrackColor = c.ink,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = if (c.isDark) c.fg2 else Color.White,
+        uncheckedTrackColor = if (c.isDark) Color(0xFF3A3A46) else Color(0xFFD2D2DA),
+        uncheckedBorderColor = Color.Transparent,
+    )
 }
 
 fun formatTokens(n: Long): String = when {

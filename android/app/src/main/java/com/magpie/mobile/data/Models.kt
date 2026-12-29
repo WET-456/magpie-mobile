@@ -81,7 +81,10 @@ data class ProviderAccountInfo(
     val user: String = "",
     val plan: String = "",
     val agentName: String = "",
-    val builtin: Boolean = false,
+    val agentIcon: String = "",
+    /** Go's accountJSON.Builtin is a string (`json:"builtin,omitempty"`), e.g. `"opencode-zen-free"`. */
+    val builtin: String = "",
+    val noUsage: Boolean = false,
 )
 
 @Serializable
@@ -97,7 +100,16 @@ data class ProviderModelItem(
     val rate: Double = 0.0,
     val tag: String = "",
     val tier: String = "",
-    val disabled: Boolean = false,
+    /** Go's modelJSON.Disabled is the pattern string (`json:"disabled,omitempty"`), `""` when enabled. */
+    @SerialName("disabled") val disabledPattern: String = "",
+) {
+    val disabled: Boolean get() = disabledPattern.isNotBlank()
+}
+
+@Serializable
+data class ProviderMoveWhy(
+    val code: String = "",
+    val args: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -105,7 +117,7 @@ data class ProviderMoveInfo(
     val `package`: String = "",
     val state: String = "",
     val error: String = "",
-    val why: String = "",
+    val why: ProviderMoveWhy? = null,
 )
 
 @Serializable
@@ -165,7 +177,45 @@ data class PluginSubMethod(
     val label: String = "",
     val placeholder: String = "",
     val keyless: Boolean = false,
+    val keyAsked: Boolean = false,
 )
+
+@Serializable
+data class PluginPromptOption(
+    val value: String = "",
+    val label: String = "",
+    val hint: String = "",
+)
+
+@Serializable
+data class PluginSignInPrompt(
+    val type: String = "text", // text | select
+    val key: String = "",
+    val message: String = "",
+    val placeholder: String = "",
+    val options: List<PluginPromptOption> = emptyList(),
+)
+
+@Serializable
+data class PluginPromptResponse(
+    val prompt: PluginSignInPrompt? = null,
+    val inputs: Map<String, String> = emptyMap(),
+    val error: String = "",
+)
+
+@Serializable
+data class PluginSubOption(
+    val key: String = "",
+    val label: String = "",
+    val labels: Map<String, String> = emptyMap(),
+    val description: String = "",
+    val descriptions: Map<String, String> = emptyMap(),
+    val default: Boolean = false,
+    val on: Boolean = false,
+) {
+    fun labelZh(): String = labels["zh-CN"] ?: labels["zh"] ?: label.ifBlank { key }
+    fun descriptionZh(): String = descriptions["zh-CN"] ?: descriptions["zh"] ?: description
+}
 
 @Serializable
 data class PluginSubItem(
@@ -173,9 +223,23 @@ data class PluginSubItem(
     val id: String = "",
     val name: String = "",
     val icon: String = "",
+    /** Go's pluginSubJSON uses `json:"spec"` for the owning plugin spec. */
+    val spec: String = "",
     val plugin: String = "",
     val methods: List<PluginSubMethod> = emptyList(),
-)
+    val signedIn: Boolean = false,
+    val single: Boolean = false,
+    val keys: Boolean = false,
+    val models: Int = 0,
+    val keysUrl: String = "",
+    val importable: Boolean = false,
+    val importFrom: String = "",
+    val options: List<PluginSubOption> = emptyList(),
+    val risk: Boolean = false,
+    val riskNote: String = "",
+) {
+    val owningSpec: String get() = spec.ifBlank { plugin }
+}
 
 @Serializable
 data class GatewaySummary(
@@ -498,6 +562,13 @@ data class QuotaWindow(
     val unlimited: Boolean = false,
     val resetsAt: String = "",
     val resetSecs: Long = 0,
+    val startsAt: String = "",
+    val period: Long = 0,
+    val canPace: Boolean = false,
+    val marker: Double? = null,
+    val text: Boolean = false,
+    val aside: Boolean = false,
+    val notReadSince: String = "",
     val display: String = "",
     val amount: Double = 0.0,
     val limit: Double = 0.0,
@@ -510,6 +581,7 @@ data class QuotaWindow(
 data class SubscriptionQuotaItem(
     val provider: String = "",
     val name: String = "",
+    val icon: String = "",
     val plan: String = "",
     val user: String = "",
     val balance: String = "",
@@ -570,6 +642,23 @@ data class MaskingValueStat(
 )
 
 @Serializable
+data class MaskingPreviewHit(
+    val kind: String = "",
+    val by: String = "",
+    val action: String = "",
+    val placeholder: String = "",
+    val head: String = "",
+    val len: Int = 0,
+)
+
+@Serializable
+data class MaskingPreviewResponse(
+    val text: String = "",
+    val hits: List<MaskingPreviewHit> = emptyList(),
+    val off: Boolean = false,
+)
+
+@Serializable
 data class MaskingSummaryResponse(
     val requests: Int = 0,
     val n: Int = 0,
@@ -585,12 +674,73 @@ data class MaskingSummaryResponse(
 // ---- /api/plugins & /api/plugins/listings ----
 
 @Serializable
+data class PluginScanFinding(
+    val kind: String = "",
+    val level: String = "",
+    val file: String = "",
+    val line: Int = 0,
+    val text: String = "",
+)
+
+@Serializable
+data class PluginScanReport(
+    val findings: List<PluginScanFinding> = emptyList(),
+    val more: Int = 0,
+    val off: Boolean = false,
+)
+
+@Serializable
+data class PluginHeldInfo(
+    val spec: String = "",
+    val report: PluginScanReport = PluginScanReport(),
+)
+
+@Serializable
+data class PluginMiddlewareState(
+    val hooks: List<String> = emptyList(),
+    val events: List<String> = emptyList(),
+    val error: String = "",
+    val calls: Long = 0,
+    val avgMicros: Double = 0.0,
+    val failures: Long = 0,
+    val lastError: String = "",
+    val strategies: List<String> = emptyList(),
+    val orders: Long = 0,
+    val usage: Boolean = false,
+    val rows: Long = 0,
+)
+
+@Serializable
+data class PluginGatewayState(
+    val calls: Long = 0,
+    val failures: Long = 0,
+    val avgMillis: Double = 0.0,
+    val lastOutcome: String = "",
+    val lastBytes: Long = 0,
+)
+
+@Serializable
+data class PluginToolItem(
+    val name: String = "",
+    val description: String = "",
+    val mcp: String = "",
+)
+
+@Serializable
+data class PluginToolsServer(
+    val name: String = "",
+    val plugin: String = "",
+    val on: Boolean = true,
+)
+
+@Serializable
 data class PluginsResponse(
     val plugins: List<PluginEntryItem> = emptyList(),
     val bun: Boolean = false,
     val bunVersion: String = "",
     val error: String = "",
     val mirror: Boolean = false,
+    val held: PluginHeldInfo? = null,
 )
 
 @Serializable
@@ -602,16 +752,55 @@ data class PluginEntryItem(
     val latest: String = "",
     val off: Boolean = false,
     val error: String = "",
+    /** Note: in Go's `/api/plugins`, `providers` holds human display names (`p.Name`), NOT `pid`s. */
     val providers: List<String> = emptyList(),
+    val named: Boolean = false,
     val isMiddleware: Boolean = false,
     val middlewareOnly: Boolean = false,
     val isGateway: Boolean = false,
+    val gatewayOnly: Boolean = false,
     val isAgent: Boolean = false,
     val isPage: Boolean = false,
     val inMagpieOnly: Boolean = false,
+    val isPrivacy: Boolean = false,
+    /** Picture its own package.json gives (magpie.icon), already kept by magpie as `file:…`. */
+    val icon: String = "",
+    val commit: String = "",
+    val head: String = "",
+    val pin: String = "",
+    val moved: List<String> = emptyList(),
+    val serves: List<String> = emptyList(),
+    val options: JsonObject? = null,
+    val optionsExample: JsonObject? = null,
+    val middleware: PluginMiddlewareState? = null,
+    val gateway: PluginGatewayState? = null,
+    val tools: List<PluginToolItem> = emptyList(),
+    val toolsServer: PluginToolsServer? = null,
 ) {
     val displayName: String
-        get() = ownName.ifBlank { `package`.ifBlank { spec } }
+        get() {
+            if (ownName.isNotBlank()) return ownName
+            if (`package`.isNotBlank()) return humanizePackageLabel(`package`)
+            return humanizePackageLabel(spec)
+        }
+}
+
+private fun humanizePackageLabel(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    // Strip trailing @version while preserving @scope/
+    val lastAt = trimmed.lastIndexOf('@')
+    val noVer = if (lastAt > 0 && trimmed.indexOf('/', lastAt) < 0) trimmed.substring(0, lastAt) else trimmed
+    val tail = noVer.substringAfterLast('/').removePrefix("github:").ifBlank { noVer }
+    val slug = tail
+        .removePrefix("opencode-")
+        .removePrefix("magpie-")
+        .removeSuffix("-auth")
+        .removeSuffix("-plugin")
+    if (slug.isBlank() || slug == tail) return tail
+    return slug.split('-', '_').filter { it.isNotBlank() }.joinToString(" ") { part ->
+        part.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+    }
 }
 
 @Serializable
@@ -624,19 +813,111 @@ data class PluginListingsResponse(
 data class PluginNpmMeta(
     val version: String = "",
     val description: String = "",
+    val publisher: String = "",
+    val license: String = "",
+    val homepage: String = "",
+    val repository: String = "",
     val weekly: Long = 0,
+    /** package.json magpie.icon, as magpie kept it (`file:…`) for the page to show. */
+    val icon: String = "",
     val needs: String = "",
+)
+
+/** GET /api/plugins/npm?names=… — package → what npm says of it. */
+@Serializable
+data class PluginNpmResponse(
+    val npm: Map<String, PluginNpmMeta> = emptyMap(),
+    val stale: Boolean = false,
+)
+
+@Serializable
+data class PluginGithubRepo(
+    val spec: String = "",
+    val repo: String = "",
+    val url: String = "",
+    val owner: String = "",
+    val description: String = "",
+    val homepage: String = "",
+    val stars: Int = 0,
+    val license: String = "",
+    val pkgLicense: String = "",
+    val pushed: String = "",
+    val `package`: String = "",
+    val version: String = "",
+    val kind: String = "",
+    val toolKind: Boolean = false,
+    val icon: String = "",
+    val name: String = "",
+    val summary: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class PluginGithubResponse(
+    val repos: List<PluginGithubRepo> = emptyList(),
+    val topic: String = "magpie-plugin",
+    val stale: Boolean = false,
+    val error: String = "",
+    val why: String = "",
+    val missing: Int = 0,
+)
+
+@Serializable
+data class PluginSearchHit(
+    val `package`: String = "",
+    val kind: String = "",
+    val kindUnknown: Boolean = false,
+    val version: String = "",
+    val description: String = "",
+    val publisher: String = "",
+    val license: String = "",
+    val homepage: String = "",
+    val repository: String = "",
+    val weekly: Long = 0,
+    val icon: String = "",
+    val needs: String = "",
+)
+
+@Serializable
+data class PluginSearchResponse(
+    val hits: List<PluginSearchHit> = emptyList(),
+)
+
+@Serializable
+data class PluginPageResponse(
+    val readme: String = "",
+    val updated: String = "",
+)
+
+@Serializable
+data class BuiltinPluginItem(
+    val id: String = "",
+    val name: String = "",
+    val sub: String = "",
+    val on: Boolean = true,
+    val chosen: Boolean = true,
+    val state: String = "",
+    val why: String = "",
+    val inUse: Int = 0,
+    val use: String = "",
+    val page: String = "",
+    val broken: String = "",
+    val searches: List<String> = emptyList(),
 )
 
 @Serializable
 data class PluginListingItem(
     val `package`: String = "",
     val name: String = "",
+    val icon: String = "",
     val providers: List<String> = emptyList(),
     val community: Boolean = false,
+    val replaces: String = "",
     val kind: String = "",
+    val kindUnknown: Boolean = false,
     val summary: Map<String, String> = emptyMap(),
     val npm: PluginNpmMeta? = null,
+    val github: PluginGithubRepo? = null,
+    val own: Boolean = false,
 ) {
     fun summaryFor(lang: String): String =
         summary[lang].orEmpty().ifBlank { summary["en"].orEmpty().ifBlank { npm?.description.orEmpty() } }
@@ -707,4 +988,11 @@ data class AgentConfigResponse(
     val notes: List<String> = emptyList(),
     val env: Map<String, String> = emptyMap(),
     val raw: JsonElement? = null,
+)
+
+data class GatewayProbeResult(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val models: List<String>,
+    val error: String = "",
 )

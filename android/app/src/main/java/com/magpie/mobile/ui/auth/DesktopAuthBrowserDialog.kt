@@ -1,0 +1,719 @@
+package com.magpie.mobile.ui.auth
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Message
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import com.magpie.mobile.ui.components.DotKind
+import com.magpie.mobile.ui.components.StatusDot
+import com.magpie.mobile.ui.components.copyToClipboard
+import com.magpie.mobile.ui.theme.MagpieMono
+import com.magpie.mobile.ui.theme.MagpieTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class AuthBrowserMode {
+    /** OAuth / device-code / loopback / server-polling plugins (ZCode, WorkBuddy, Cursor, Kiro, Devin, etc.). */
+    OAUTH_AUTO,
+
+    /** Web cookie or localStorage token plugins (Qwen Token Plan Cookie, Gemini Web, StepFun, etc.). */
+    CREDENTIAL_AUTO_CAPTURE,
+}
+
+/**
+ * YunX-grade full-screen Desktop-UA Auth Browser:
+ * - True edge-to-edge dialog window alignment (`MATCH_PARENT` + `WindowCompat.setDecorFitsSystemWindows(false)`
+ *   + proper statusBars / navigationBars / ime insets) so neither header nor bottom bar ever clips.
+ * - Dynamic Chromium major version matching + `Sec-CH-UA` Client Hints alignment (`UserAgentMetadata`)
+ *   so vendor login portals accept Desktop UA without anti-bot mismatch.
+ * - Adaptive desktop viewport fit by default (fixes logo/form overlap on responsive portals like `zchat.z.ai`)
+ *   plus 1-tap `宽屏` zoom-fit toggle for fixed-width legacy desktop pages.
+ * - Automatic zero-click login completion for BOTH OAuth plugins (live polling + custom-scheme & loopback
+ *   handling) AND Cookie/Token plugins (YunX `rememberWebLoginAutoDetect` polling + stability check).
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun DesktopAuthBrowserDialog(
+    url: String,
+    title: String = "桌面 UA 授权登录",
+    mode: AuthBrowserMode = AuthBrowserMode.OAUTH_AUTO,
+    autoDetectEnabled: Boolean = true,
+    profile: PluginWebLoginProfile? = null,
+    oauthStatusText: String = "",
+    oauthDone: Boolean = false,
+    onFastPollNeeded: (() -> Unit)? = null,
+    onCallbackCaptured: ((String) -> Unit)? = null,
+    /**
+     * For [AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE]: validates and submits the captured credential
+     * directly to Magpie Go/Bun. Returning `true` triggers automatic completion & closes the browser.
+     */
+    onAutoValidateCredential: (suspend (String) -> Boolean)? = null,
+    onCredentialAccepted: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val desktopUaString = remember(context) { buildDesktopChromeUa(context) }
+
+    var desktopUa by remember { mutableStateOf(true) }
+    var wideViewport by remember(profile) { mutableStateOf(profile?.preferWideDesktop == true) }
+    var currentUrl by remember(url) { mutableStateOf(url) }
+    var progress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var callbackReceivedHint by remember(url) { mutableStateOf(false) }
+
+    // Credential auto-detect state (YunX rememberWebLoginAutoDetect)
+    var baselineCookie by remember(url) { mutableStateOf<String?>(null) }
+    var validatingCredential by remember { mutableStateOf(false) }
+    var manualSaving by remember { mutableStateOf(false) }
+
+    fun collectMergedCookies(): String {
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val urls = buildList {
+            if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) add(currentUrl)
+            if (url.startsWith("http://") || url.startsWith("https://")) add(url)
+            profile?.cookieDomains?.forEach { add(it) }
+        }.distinct()
+        return WebCredentialHelper.mergeCookieStrings(urls.map { cm.getCookie(it) })
+    }
+
+    suspend fun sampleCredential(): String {
+        val storageKeys = profile?.localStorageKeys.orEmpty()
+        if (storageKeys.isNotEmpty()) {
+            val wv = webViewRef
+            if (wv != null) {
+                val tok = withContext(Dispatchers.Main) {
+                    wv.evaluateJsEncoded(WebCredentialHelper.buildStorageReadJs(storageKeys))
+                }
+                if (tok.isNotBlank()) return tok
+            }
+        }
+        return collectMergedCookies()
+    }
+
+    fun applyViewportFix(wv: WebView?) {
+        wv ?: return
+        wv.evaluateJavascript(
+            if (wideViewport) WebCredentialHelper.WIDE_DESKTOP_VIEWPORT_JS
+            else WebCredentialHelper.ADAPTIVE_VIEWPORT_JS,
+            null,
+        )
+    }
+
+    // YunX-style unconditional auto-detect polling for Cookie/Token plugins
+    rememberWebLoginAutoDetect(
+        enabled = autoDetectEnabled && mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && onAutoValidateCredential != null,
+        sampleCredential = { sampleCredential() },
+        isPlausible = { candidate ->
+            if (profile?.localStorageKeys?.isNotEmpty() == true && !candidate.contains('=')) {
+                candidate.length >= 16
+            } else {
+                WebCredentialHelper.isCookiePlausible(
+                    candidate = candidate,
+                    baselineCookie = baselineCookie.orEmpty(),
+                    requiredKeys = profile?.requiredCookieKeys.orEmpty(),
+                )
+            }
+        },
+        validateAndSave = { cred -> onAutoValidateCredential?.invoke(cred) == true },
+        isPaused = { manualSaving || validatingCredential || baselineCookie == null },
+        onInFlightChange = { validatingCredential = it },
+        onAutoSaved = { cred ->
+            Toast.makeText(context, "已自动获取登录态并完成登录", Toast.LENGTH_SHORT).show()
+            onCredentialAccepted?.invoke(cred)
+            onDismiss()
+        },
+        requiredStableSamples = 2,
+    )
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        // Guarantee true full-screen edge-to-edge alignment on Android 12-16 Dialog windows
+        // (clears windowIsFloating's default fitInsetsTypes shift that otherwise clips bottomBar).
+        val dialogView = LocalView.current
+        SideEffect {
+            val win = (dialogView.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+            WindowCompat.setDecorFitsSystemWindows(win, false)
+            win.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.addFlags(
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            )
+            win.setDimAmount(0f)
+            win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            win.setGravity(Gravity.TOP or Gravity.START)
+            val lp = win.attributes
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
+            lp.height = WindowManager.LayoutParams.MATCH_PARENT
+            lp.x = 0
+            lp.y = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lp.fitInsetsTypes = 0
+            }
+            win.attributes = lp
+            @Suppress("DEPRECATION")
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            WindowCompat.getInsetsController(win, win.decorView).apply {
+                isAppearanceLightStatusBars = !c.isDark
+                isAppearanceLightNavigationBars = !c.isDark
+            }
+            win.decorView.requestApplyInsets()
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = c.card,
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = c.card,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.card)
+                            .statusBarsPadding(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = c.fg, modifier = Modifier.size(20.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    color = c.fg,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = runCatching { Uri.parse(currentUrl).host.orEmpty() }
+                                        .getOrDefault(currentUrl)
+                                        .ifBlank { currentUrl },
+                                    color = c.muted,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = MagpieMono,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            // Desktop / Mobile UA pill (with real Client Hints sync)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (desktopUa) c.accentSoft else c.pill,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        desktopUa = !desktopUa
+                                        webViewRef?.let { wv ->
+                                            val nextUa = if (desktopUa) desktopUaString else WebSettings.getDefaultUserAgent(context)
+                                            wv.settings.userAgentString = nextUa
+                                            wv.settings.alignClientHintsWith(nextUa)
+                                            wv.reload()
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (desktopUa) Icons.Outlined.DesktopWindows else Icons.Outlined.PhoneAndroid,
+                                        contentDescription = null,
+                                        tint = if (desktopUa) c.accent else c.fg2,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = if (desktopUa) "桌面UA" else "手机UA",
+                                        color = if (desktopUa) c.accent else c.fg2,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.width(4.dp))
+
+                            // Adaptive vs Wide Desktop viewport toggle (for legacy fixed-width sites)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (wideViewport) c.accentSoft else c.pill,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        wideViewport = !wideViewport
+                                        webViewRef?.let { wv ->
+                                            wv.settings.useWideViewPort = wideViewport
+                                            wv.settings.loadWithOverviewMode = wideViewport
+                                            applyViewportFix(wv)
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AspectRatio,
+                                        contentDescription = null,
+                                        tint = if (wideViewport) c.accent else c.fg2,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = if (wideViewport) "宽屏" else "适配",
+                                        color = if (wideViewport) c.accent else c.fg2,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { webViewRef?.reload() },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { openExternalAuthBrowser(context, currentUrl.ifBlank { url }) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = "系统浏览器", tint = c.fg2, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        if (progress in 1..99) {
+                            LinearProgressIndicator(
+                                progress = { progress / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp),
+                                color = c.accent,
+                                trackColor = c.line2,
+                            )
+                        } else {
+                            HorizontalDivider(color = c.line2, thickness = 0.7.dp)
+                        }
+                    }
+                },
+                bottomBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.card)
+                            .navigationBarsPadding()
+                            .imePadding(),
+                    ) {
+                        HorizontalDivider(color = c.line2, thickness = 0.7.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            IconButton(
+                                onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "后退",
+                                    tint = c.fg2,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val cm = CookieManager.getInstance()
+                                    cm.removeAllCookies {
+                                        cm.flush()
+                                        baselineCookie = ""
+                                        Toast.makeText(context, "已清空登录态，可切换其他账号", Toast.LENGTH_SHORT).show()
+                                        webViewRef?.reload()
+                                    }
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "清空 Cookie",
+                                    tint = c.fg2,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            Spacer(Modifier.width(4.dp))
+
+                            // Live auto-detection status indicator (replaces confusing manual cookie CTA for OAuth!)
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                when {
+                                    oauthDone -> {
+                                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = c.green, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = "授权成功，正在自动返回…",
+                                            color = c.green,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    validatingCredential || manualSaving -> {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = "检测到登录态，自动校验中…",
+                                            color = c.accent,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    callbackReceivedHint -> {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.green, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = "已收到回调，正在同步账号…",
+                                            color = c.green,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    else -> {
+                                        StatusDot(kind = DotKind.LIVE, size = 6.5.dp)
+                                        Text(
+                                            text = oauthStatusText.ifBlank {
+                                                when {
+                                                    mode == AuthBrowserMode.OAUTH_AUTO -> "登录后将自动完成，无需手动点击"
+                                                    autoDetectEnabled -> "登录后将自动抓取凭证并保存"
+                                                    else -> "完成登录后点右侧「立即保存」"
+                                                }
+                                            },
+                                            color = c.muted,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Compact manual fallback ONLY when in credential-capture mode (same pattern as YunX top-bar Save)
+                            if (mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            manualSaving = true
+                                            val cred = sampleCredential()
+                                            if (cred.isBlank()) {
+                                                Toast.makeText(context, "暂未检测到有效登录态，请先完成登录", Toast.LENGTH_SHORT).show()
+                                            } else if (onAutoValidateCredential != null) {
+                                                val ok = runCatching { onAutoValidateCredential(cred) }.getOrDefault(false)
+                                                if (ok) {
+                                                    Toast.makeText(context, "登录态已保存", Toast.LENGTH_SHORT).show()
+                                                    onCredentialAccepted?.invoke(cred)
+                                                    onDismiss()
+                                                } else {
+                                                    Toast.makeText(context, "凭证尚未通过校验，请确认页面已完成登录", Toast.LENGTH_SHORT).show()
+                                                }
+                                            } else {
+                                                copyToClipboard(context, "Login Credential", cred, "已复制登录态 Cookie")
+                                            }
+                                            manualSaving = false
+                                        }
+                                    },
+                                    enabled = !manualSaving && !validatingCredential,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Text("立即保存", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .clipToBounds(),
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(if (c.isDark) AndroidColor.parseColor("#111114") else AndroidColor.WHITE)
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    userAgentString = desktopUaString
+                                    alignClientHintsWith(desktopUaString)
+                                    suppressRequestedWithHeader()
+                                    // Responsive desktop fit by default; wide-zoom mode when toggled on
+                                    useWideViewPort = wideViewport
+                                    loadWithOverviewMode = wideViewport
+                                    textZoom = 100
+                                    setSupportZoom(true)
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                    setSupportMultipleWindows(true)
+                                    javaScriptCanOpenWindowsAutomatically = true
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    // Allow HTTPS OAuth pages to POST/redirect to local 127.0.0.1 plugin callbacks (e.g. Command Code)
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                }
+
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+
+                                val mainWebView = this
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        progress = newProgress
+                                    }
+
+                                    // Load window.open / target="_blank" OAuth popups in the same WebView
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: Message?,
+                                    ): Boolean {
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        val temp = WebView(ctx).apply {
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                                    val u = req?.url?.toString().orEmpty()
+                                                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                                                        mainWebView.loadUrl(u)
+                                                    }
+                                                    v?.destroy()
+                                                    return true
+                                                }
+                                            }
+                                        }
+                                        transport.webView = temp
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+                                }
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                                        if (!pageUrl.isNullOrBlank()) {
+                                            currentUrl = pageUrl
+                                        }
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                                        if (!pageUrl.isNullOrBlank()) {
+                                            currentUrl = pageUrl
+                                            CookieManager.getInstance().flush()
+                                            if (baselineCookie == null) {
+                                                baselineCookie = collectMergedCookies()
+                                            }
+                                            applyViewportFix(view)
+                                            val host = runCatching { Uri.parse(pageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                                            if (host == "127.0.0.1" || host == "localhost") {
+                                                callbackReceivedHint = true
+                                                onFastPollNeeded?.invoke()
+                                            }
+                                        }
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?,
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        val failedUrl = request?.url?.toString().orEmpty()
+                                        if (request?.isForMainFrame == true && isLoopbackUrl(failedUrl)) {
+                                            // Fallback: hand loopback callback URL directly to Magpie Go's /api/signin/{id}/callback
+                                            callbackReceivedHint = true
+                                            onCallbackCaptured?.invoke(failedUrl)
+                                            onFastPollNeeded?.invoke()
+                                        }
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val target = request?.url ?: return false
+                                        val scheme = target.scheme?.lowercase().orEmpty()
+                                        if (scheme == "http" || scheme == "https") {
+                                            val targetStr = target.toString()
+                                            currentUrl = targetStr
+                                            if (isLoopbackUrl(targetStr)) {
+                                                // Let WebView deliver the HTTP request directly to local Go/Bun listener
+                                                // (avoids double-consuming single-use OAuth codes & supports multi-stage Kiro/AWS).
+                                                callbackReceivedHint = true
+                                                onFastPollNeeded?.invoke()
+                                            }
+                                            return false
+                                        }
+                                        // Custom OAuth app-callback schemes (zcode://, cursor://, kiro://, workbuddy://, etc.):
+                                        // swallow cleanly without ERR_UNKNOWN_URL_SCHEME and accelerate OAuth poll!
+                                        callbackReceivedHint = true
+                                        onFastPollNeeded?.invoke()
+                                        return true
+                                    }
+                                }
+
+                                loadUrl(url)
+                            }.also { webViewRef = it }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun isLoopbackUrl(raw: String): Boolean {
+    val host = runCatching { Uri.parse(raw).host?.lowercase().orEmpty() }.getOrDefault("")
+    return host == "127.0.0.1" || host == "localhost"
+}
+
+fun openExternalAuthBrowser(context: Context, url: String) {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+    val launched = runCatching {
+        CustomTabsIntent.Builder().build().launchUrl(context, uri)
+    }.isSuccess
+    if (!launched) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}

@@ -81,12 +81,17 @@ class MagpieApiClient(
     @Volatile
     private var lastRemoteBootstrap: String = ""
 
-    private fun webBaseUrl(): String = daemon.activeWebUrl().trimEnd('/')
+    /** The embedded web UI's base URL (no trailing slash); icons resolve against it. */
+    fun webBaseUrl(): String = daemon.activeWebUrl().trimEnd('/')
     private fun gwBaseUrl(): String =
         if (prefs.runMode.value == RunMode.REMOTE && prefs.remoteUrl.isNotBlank()) prefs.remoteUrl.trimEnd('/')
         else daemon.localGatewayUrl().trimEnd('/')
 
-    private suspend fun ensureRemoteSession() {
+    @Suppress("RedundantSuspendModifier")
+    private suspend fun ensureRemoteSession() = ensureRemoteSessionBlocking()
+
+    /** Blocking form for OkHttp interceptors (Coil loads images on its own IO threads). */
+    private fun ensureRemoteSessionBlocking() {
         if (prefs.runMode.value != RunMode.REMOTE) return
         val base = webBaseUrl()
         val key = daemon.activeWebKey()
@@ -105,6 +110,31 @@ class MagpieApiClient(
                 throw MagpieApiException(resp.code, "Remote sign-in failed (${resp.code})")
             }
         }
+    }
+
+    /**
+     * OkHttp client for Coil's image loader: shares the API client's cookie jar and connection
+     * pool, and signs requests to Magpie's own web origin the same way the API does, so both
+     * bundled `/icons/...` and authenticated `/api/icons/...` load. Other hosts get no cookie.
+     */
+    val imageHttpClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(20, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val base = webBaseUrl()
+                val sameOrigin = base.isNotBlank() && req.url.toString().startsWith("$base/")
+                if (!sameOrigin) return@addInterceptor chain.proceed(req)
+                if (prefs.runMode.value == RunMode.REMOTE) {
+                    runCatching { ensureRemoteSessionBlocking() }
+                    chain.proceed(req)
+                } else {
+                    val port = daemon.activeWebPort()
+                    val key = daemon.activeWebKey()
+                    chain.proceed(req.newBuilder().header("Cookie", "magpie_web_$port=$key").build())
+                }
+            }
+            .build()
     }
 
     fun resetRemoteSession() {
@@ -423,27 +453,159 @@ class MagpieApiClient(
     suspend fun getMaskingSummary(days: Int = 7): MaskingSummaryResponse =
         json.decodeFromString(MaskingSummaryResponse.serializer(), getText("/api/masking/summary?days=${days.coerceIn(1, 30)}"))
 
+    suspend fun previewMasking(text: String): MaskingPreviewResponse =
+        json.decodeFromString(
+            MaskingPreviewResponse.serializer(),
+            postText("/api/masking/preview", buildJsonObject { put("text", text) }.toString()),
+        )
+
     // ---- /api/plugins ----
 
     suspend fun getPlugins(): PluginsResponse =
         json.decodeFromString(PluginsResponse.serializer(), getText("/api/plugins"))
 
-    suspend fun getPluginListings(): PluginListingsResponse =
-        json.decodeFromString(PluginListingsResponse.serializer(), getText("/api/plugins/listings"))
+    suspend fun getPluginListings(wait: Boolean = false): PluginListingsResponse {
+        val qs = if (wait) "?wait=1" else ""
+        return json.decodeFromString(PluginListingsResponse.serializer(), getText("/api/plugins/listings$qs"))
+    }
 
-    suspend fun pluginOp(op: String, spec: String = "", off: Boolean? = null, seen: Int? = null): PluginsResponse {
+    suspend fun setPluginMirror(on: Boolean): Boolean {
+        val obj = json.parseToJsonElement(
+            postText("/api/plugins/mirror", buildJsonObject { put("on", on) }.toString())
+        ).jsonObject
+        return obj["mirror"]?.jsonPrimitive?.booleanOrNull ?: on
+    }
+
+    /**
+     * What npm says of the named packages (version, publisher, weekly downloads, icon), as
+     * desktop plugins.js's askNPM reads it. Go takes at most 100 names per call.
+     */
+    suspend fun getPluginNpm(names: Collection<String>, wait: Boolean = false): PluginNpmResponse {
+        val list = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(100)
+        if (list.isEmpty()) return PluginNpmResponse()
+        val qs = StringBuilder("/api/plugins/npm?")
+        if (wait) qs.append("wait=1&")
+        qs.append("names=").append(URLEncoder.encode(list.joinToString(","), "UTF-8"))
+        return json.decodeFromString(PluginNpmResponse.serializer(), getText(qs.toString()))
+    }
+
+    suspend fun pluginOp(
+        op: String,
+        spec: String = "",
+        off: Boolean? = null,
+        seen: Int? = null,
+        options: JsonObject? = null,
+        clearOptions: Boolean = false,
+    ): PluginsResponse {
         val body = buildJsonObject {
             if (spec.isNotBlank()) put("spec", spec)
             if (off != null) put("off", off)
             if (seen != null) put("seen", seen)
+            if (clearOptions) put("options", JsonNull)
+            else if (options != null) put("options", options)
         }
         return json.decodeFromString(PluginsResponse.serializer(), postText("/api/plugins/$op", body.toString()))
     }
 
-    suspend fun startPluginSignIn(providerPid: String, method: Int = 0, key: String? = null): SignInState {
+    /** GET /api/plugins/github — community repositories tagged `magpie-plugin` on GitHub. */
+    suspend fun getPluginGithub(wait: Boolean = false, again: Boolean = false): PluginGithubResponse {
+        val qs = when {
+            again -> "?again=1"
+            wait -> "?wait=1"
+            else -> ""
+        }
+        return json.decodeFromString(PluginGithubResponse.serializer(), getText("/api/plugins/github$qs"))
+    }
+
+    /** GET /api/plugins/search?q=… — live npm search across magpie, opencode and pi-package plugins. */
+    suspend fun searchPluginsNpm(query: String): PluginSearchResponse {
+        val q = query.trim()
+        if (q.isEmpty()) return PluginSearchResponse()
+        return json.decodeFromString(
+            PluginSearchResponse.serializer(),
+            getText("/api/plugins/search?q=${URLEncoder.encode(q, "UTF-8")}"),
+        )
+    }
+
+    /** GET /api/plugins/page?name=…&lang=… — README markdown and last-updated timestamp. */
+    suspend fun getPluginPage(name: String, lang: String = "zh-CN"): PluginPageResponse =
+        json.decodeFromString(
+            PluginPageResponse.serializer(),
+            getText("/api/plugins/page?name=${URLEncoder.encode(name, "UTF-8")}&lang=${URLEncoder.encode(lang, "UTF-8")}"),
+        )
+
+    /** GET /api/plugins/builtin — Magpie's 15 built-in core plugins. */
+    suspend fun getBuiltinPlugins(): List<BuiltinPluginItem> =
+        json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(BuiltinPluginItem.serializer()),
+            getText("/api/plugins/builtin"),
+        )
+
+    /** POST /api/plugins/builtin — toggle a built-in core plugin on or off. */
+    suspend fun setBuiltinPlugin(id: String, on: Boolean): List<BuiltinPluginItem> =
+        json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(BuiltinPluginItem.serializer()),
+            postText("/api/plugins/builtin", buildJsonObject { put("id", id); put("on", on) }.toString()),
+        )
+
+    /** POST /api/settings/plugin-option — toggle a boolean option declared by a subscription plugin. */
+    suspend fun setPluginProviderOption(providerPid: String, key: String, on: Boolean) {
+        postText(
+            "/api/settings/plugin-option",
+            buildJsonObject {
+                put("provider", providerPid)
+                put("key", key)
+                put("on", on)
+            }.toString(),
+        )
+    }
+
+    /** POST /api/library/servers/plugin-on — expose or hide an MCP tool plugin's tools for all agents. */
+    suspend fun setPluginToolsOn(pluginName: String, on: Boolean) {
+        postText(
+            "/api/library/servers/plugin-on",
+            buildJsonObject {
+                put("name", pluginName)
+                put("on", on)
+            }.toString(),
+        )
+    }
+
+    suspend fun promptPluginSignIn(
+        providerPid: String,
+        method: Int = 0,
+        inputs: Map<String, String> = emptyMap(),
+        key: String = "",
+        value: String = "",
+    ): PluginPromptResponse {
         val body = buildJsonObject {
             put("provider", providerPid)
             put("method", method)
+            put("inputs", buildJsonObject {
+                inputs.forEach { (k, v) -> put(k, v) }
+            })
+            if (key.isNotBlank()) {
+                put("key", key)
+                put("value", value)
+            }
+        }
+        return json.decodeFromString(PluginPromptResponse.serializer(), postText("/api/plugin-signin/prompt", body.toString()))
+    }
+
+    suspend fun startPluginSignIn(
+        providerPid: String,
+        method: Int = 0,
+        inputs: Map<String, String> = emptyMap(),
+        key: String? = null,
+    ): SignInState {
+        val body = buildJsonObject {
+            put("provider", providerPid)
+            put("method", method)
+            if (inputs.isNotEmpty()) {
+                put("inputs", buildJsonObject {
+                    inputs.forEach { (k, v) -> put(k, v) }
+                })
+            }
             if (!key.isNullOrBlank()) put("key", key)
         }
         return json.decodeFromString(SignInState.serializer(), postText("/api/plugin-signin", body.toString()))
@@ -515,6 +677,30 @@ class MagpieApiClient(
     suspend fun getDavSync(): DavSyncView =
         json.decodeFromString(DavSyncView.serializer(), getText("/api/davsync"))
 
+    suspend fun saveDavSync(
+        url: String,
+        user: String,
+        password: String,
+        passphrase: String,
+        endpoint: String = "",
+        region: String = "",
+    ): DavSyncView {
+        val body = buildJsonObject {
+            put("url", url.trim())
+            if (user.isNotBlank()) put("user", user.trim())
+            if (password.isNotBlank()) put("password", password)
+            put("passphrase", passphrase)
+            if (endpoint.isNotBlank()) put("endpoint", endpoint.trim())
+            if (region.isNotBlank()) put("region", region.trim())
+            put("keys", true)
+            put("agents", false)
+        }
+        return json.decodeFromString(DavSyncView.serializer(), postText("/api/davsync/save", body.toString()))
+    }
+
+    suspend fun disableDavSync(): DavSyncView =
+        json.decodeFromString(DavSyncView.serializer(), postText("/api/davsync/off", "{}"))
+
     suspend fun triggerDavSyncNow(): DavSyncView =
         json.decodeFromString(DavSyncView.serializer(), postText("/api/davsync/now", "{}"))
 
@@ -556,6 +742,46 @@ class MagpieApiClient(
             skillRouterOn = skillRouterOn,
         )
     }
+
+    // ---- GET /v1/models live probe (verify real agent connectivity & exposed model IDs) ----
+
+    suspend fun probeGatewayModels(gatewayUrl: String, apiKey: String): GatewayProbeResult =
+        withContext(Dispatchers.IO) {
+            val base = gatewayUrl.trimEnd('/').ifBlank { gwBaseUrl() }
+            val startNs = System.nanoTime()
+            val req = Request.Builder()
+                .url("$base/v1/models")
+                .header("Authorization", "Bearer ${apiKey.ifBlank { "magpie" }}")
+                .get()
+                .build()
+            runCatching {
+                client.newCall(req).execute().use { resp ->
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext GatewayProbeResult(
+                            ok = false,
+                            latencyMs = elapsedMs,
+                            models = emptyList(),
+                            error = "HTTP ${resp.code}: ${text.take(140)}",
+                        )
+                    }
+                    val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    val ids = root?.get("data")?.jsonArray?.mapNotNull { el ->
+                        (el as? JsonObject)?.get("id")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    } ?: emptyList()
+                    GatewayProbeResult(ok = true, latencyMs = elapsedMs, models = ids)
+                }
+            }.getOrElse { err ->
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                GatewayProbeResult(
+                    ok = false,
+                    latencyMs = elapsedMs,
+                    models = emptyList(),
+                    error = err.message ?: "无法连接本机网关",
+                )
+            }
+        }
 
     // ---- POST /v1/magpie/agent-config (for Termux CLI agents) ----
 

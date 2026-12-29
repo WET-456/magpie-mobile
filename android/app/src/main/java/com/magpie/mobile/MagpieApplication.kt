@@ -1,17 +1,22 @@
 package com.magpie.mobile
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.SvgDecoder
 import com.magpie.mobile.core.MagpieDaemonManager
 import com.magpie.mobile.core.MagpiePreferences
 import com.magpie.mobile.data.MagpieApiClient
+import com.magpie.mobile.data.MagpieUiCache
 
-class MagpieApplication : Application() {
+class MagpieApplication : Application(), ImageLoaderFactory {
     lateinit var prefs: MagpiePreferences
         private set
     lateinit var daemon: MagpieDaemonManager
         private set
     lateinit var api: MagpieApiClient
         private set
+    val uiCache: MagpieUiCache = MagpieUiCache()
 
     override fun onCreate() {
         super.onCreate()
@@ -19,4 +24,19 @@ class MagpieApplication : Application() {
         daemon = MagpieDaemonManager(this, prefs)
         api = MagpieApiClient(prefs, daemon)
     }
+
+    /**
+     * Coil's singleton loader: decodes Magpie's bundled SVG icons and loads through the API
+     * client's authenticated OkHttp client, so `/api/icons/<file>` (plugin / custom provider
+     * pictures) carries the same `magpie_web_<port>` cookie as every API call.
+     */
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .okHttpClient { api.imageHttpClient }
+            .components { add(SvgDecoder.Factory()) }
+            .crossfade(160)
+            // Magpie serves icons with revalidation headers; a brand mark never changes for
+            // a given name, so keep using the disk copy instead of asking again each launch.
+            .respectCacheHeaders(false)
+            .build()
 }

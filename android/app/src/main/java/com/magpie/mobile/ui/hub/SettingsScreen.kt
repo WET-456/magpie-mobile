@@ -4,9 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,27 +24,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.magpie.mobile.BuildConfig
@@ -69,43 +75,69 @@ import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.MagpieForegroundService
 import com.magpie.mobile.core.ThemeMode
 import com.magpie.mobile.data.DavSyncView
+import com.magpie.mobile.ui.components.GroupedListRow
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
-import com.magpie.mobile.ui.components.PillBadge
+import com.magpie.mobile.ui.components.ScreenHeader
+import com.magpie.mobile.ui.components.SectionHeaderText
 import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.copyToClipboard
+import com.magpie.mobile.ui.components.magpieSwitchColors
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
+/**
+ * Orca / T3 Code style minimal grouped Settings hub (100% native, zero WebView):
+ * - Core module links (Plugins, Routing, Masking, Gateway/LAN)
+ * - Customizable Bottom Navigation bar switches (initial 4 tabs; user can toggle optional tabs!)
+ * - Appearance, Keep-alive, Port, Native WebDAV/S3 Sync sheet, Encrypted Backup & Live Logs sheet
+ */
 @Composable
 fun SettingsScreen(
     app: MagpieApplication,
     status: DaemonStatus,
-    onBack: () -> Unit,
-    onOpenConsole: (String) -> Unit,
+    onOpenPlugins: () -> Unit,
+    onOpenRouting: () -> Unit,
+    onOpenMasking: () -> Unit,
+    onOpenGateway: () -> Unit,
 ) {
     val c = MagpieTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val themeMode by app.prefs.themeMode.collectAsState()
-    val lang by app.prefs.language.collectAsState()
+    val showRoutingTab by app.prefs.showRoutingTab.collectAsState()
+    val showPluginsTab by app.prefs.showPluginsTab.collectAsState()
+    val showMaskingTab by app.prefs.showMaskingTab.collectAsState()
+    val showDesktopPlugins by app.prefs.showDesktopAgentPlugins.collectAsState()
     val logs by app.daemon.logs.collectAsState()
 
     var portText by remember { mutableStateOf(app.prefs.gatewayPort.toString()) }
     var wakeLock by remember { mutableStateOf(app.prefs.keepWakeLock) }
     var bootStart by remember { mutableStateOf(app.prefs.autoStartOnBoot) }
-    var davSync by remember { mutableStateOf<DavSyncView?>(null) }
+    var davSync by remember { mutableStateOf(app.uiCache.davSync) }
     var backupPass by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
+
+    var showSyncSheet by remember { mutableStateOf(false) }
+    var showLogsSheet by remember { mutableStateOf(false) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
 
     LaunchedEffect(gatewayReady) {
         if (!gatewayReady) return@LaunchedEffect
-        runCatching { app.api.getDavSync() }.onSuccess { davSync = it }
+        runCatching { app.api.getDavSync() }.onSuccess {
+            davSync = it
+            app.uiCache.davSync = it
+        }
+    }
+
+    val bunText = if (BuildConfig.HAS_BUN && status.hasBun) {
+        "Bun ${status.bunVersion.ifBlank { "1.5.0" }}"
+    } else {
+        "Lite 纯 Go"
     }
 
     Column(
@@ -113,30 +145,88 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(c.bg),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = c.fg)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("设置与诊断", color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("外观 · 保活 · 同步备份 · 内核日志", color = c.muted, fontSize = 11.5.sp)
-            }
-        }
+        ScreenHeader(title = "设置")
 
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Core tools (Orca-style grouped white rounded list)
+            item {
+                SectionHeaderText("功能")
+                MagpieCard(cornerRadius = 20.dp) {
+                    GroupedListRow(
+                        title = "反代插件",
+                        subtitle = "社区订阅反代与纯 Go 中间件",
+                        icon = Icons.Outlined.Extension,
+                        trailingText = bunText,
+                        onClick = onOpenPlugins,
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "路由与容灾组",
+                        subtitle = "实时调度轨迹与多账号切换",
+                        icon = Icons.AutoMirrored.Outlined.AltRoute,
+                        onClick = onOpenRouting,
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "隐私脱敏",
+                        subtitle = "自动遮蔽密钥隐私与实时预览测试",
+                        icon = Icons.Outlined.Shield,
+                        onClick = onOpenMasking,
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "网关与局域网",
+                        subtitle = "接口地址 · 调用方密钥 · 远程看板",
+                        icon = Icons.Outlined.Router,
+                        trailingText = if (status.isRemote) "远程" else "本机",
+                        onClick = onOpenGateway,
+                    )
+                }
+            }
+
+            // Customizable Bottom Bar & Display (Orca Image 7 inspired!)
+            item {
+                SectionHeaderText("导航栏与显示")
+                MagpieCard(cornerRadius = 20.dp) {
+                    ToggleRow(
+                        title = "底栏显示「路由」",
+                        subtitle = "关闭时可从供应商或设置进入，保持精简四栏",
+                        checked = showRoutingTab,
+                        onCheckedChange = { app.prefs.setShowRoutingTab(it) },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    ToggleRow(
+                        title = "底栏显示「插件」",
+                        subtitle = "将社区反代插件中心固定到底部导航栏",
+                        checked = showPluginsTab,
+                        onCheckedChange = { app.prefs.setShowPluginsTab(it) },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    ToggleRow(
+                        title = "底栏显示「脱敏」",
+                        subtitle = "在底部导航栏直接访问隐私脱敏与预览",
+                        checked = showMaskingTab,
+                        onCheckedChange = { app.prefs.setShowMaskingTab(it) },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    ToggleRow(
+                        title = "显示桌面 / Agent 系插件",
+                        subtitle = "默认隐藏仅面向电脑端或桌面 Agent 的插件",
+                        checked = showDesktopPlugins,
+                        onCheckedChange = { app.prefs.setShowDesktopAgentPlugins(it) },
+                    )
+                }
+            }
+
             // Appearance
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("外观与语言", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                SectionHeaderText("外观")
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         SegmentedControl(
                             options = listOf(
                                 ThemeMode.SYSTEM to "跟随系统",
@@ -157,34 +247,25 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        SegmentedControl(
-                            options = listOf("zh" to "简体中文", "en" to "English"),
-                            selected = lang,
-                            onSelect = { l ->
-                                app.prefs.setLanguage(l)
-                                if (gatewayReady) {
-                                    scope.launch { runCatching { app.api.updateSettings(mapOf("lang" to JsonPrimitive(l))) } }
-                                }
-                            },
+                            compact = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
 
-            // Gateway port
+            // Gateway & Android Keep-alive
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("网关端口", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                SectionHeaderText("网关与后台保活")
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = portText,
                                 onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("本地端口", fontSize = 12.sp) },
+                                label = { Text("网关端口", fontSize = 12.sp) },
                                 singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
                             )
@@ -207,156 +288,117 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(9.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                            ) {
-                                Text("应用")
-                            }
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            ) { Text("应用") }
                         }
                     }
-                }
-            }
-
-            // Android Keep-alive & lifecycle
-            item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Android 保活与后台", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("保持 WakeLock 唤醒锁", color = c.fg, fontSize = 13.sp)
-                                Text("避免息屏后系统休眠中断流式对话", color = c.muted, fontSize = 11.sp)
+                    MagpieCardDivider(indentStart = 16.dp)
+                    ToggleRow(
+                        title = "保持 WakeLock 唤醒锁",
+                        subtitle = "避免息屏后中断流式响应",
+                        checked = wakeLock,
+                        onCheckedChange = {
+                            wakeLock = it
+                            app.prefs.keepWakeLock = it
+                            MagpieForegroundService.start(context)
+                        },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    ToggleRow(
+                        title = "开机自启本机网关",
+                        subtitle = "仅在本机模式下生效",
+                        checked = bootStart,
+                        onCheckedChange = {
+                            bootStart = it
+                            app.prefs.autoStartOnBoot = it
+                        },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    GroupedListRow(
+                        title = "忽略电池优化（推荐）",
+                        icon = Icons.Outlined.BatteryChargingFull,
+                        onClick = {
+                            runCatching {
+                                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(i)
+                            }.onFailure {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                             }
-                            Switch(
-                                checked = wakeLock,
-                                onCheckedChange = {
-                                    wakeLock = it
-                                    app.prefs.keepWakeLock = it
-                                    MagpieForegroundService.start(context)
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = c.accentFg, checkedTrackColor = c.accent),
-                            )
-                        }
-                        MagpieCardDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("开机自动启动网关", color = c.fg, fontSize = 13.sp)
-                                Text("仅在本机模式下生效", color = c.muted, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = bootStart,
-                                onCheckedChange = {
-                                    bootStart = it
-                                    app.prefs.autoStartOnBoot = it
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = c.accentFg, checkedTrackColor = c.accent),
-                            )
+                        },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { MagpieForegroundService.restart(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("重启网关", fontSize = 12.5.sp)
                         }
                         OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                        data = Uri.parse("package:${context.packageName}")
-                                    }
-                                    context.startActivity(i)
-                                }.onFailure {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(0.8.dp, c.line),
+                            onClick = { MagpieForegroundService.stop(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
                         ) {
-                            Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("忽略电池优化（推荐）", fontSize = 12.5.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = { MagpieForegroundService.restart(context) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(0.8.dp, c.line),
-                            ) {
-                                Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("重启网关", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { MagpieForegroundService.stop(context) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(0.8.dp, c.red.copy(alpha = 0.4f)),
-                            ) {
-                                Icon(Icons.Outlined.StopCircle, contentDescription = null, tint = c.red, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("停止网关", color = c.red, fontSize = 12.sp)
-                            }
+                            Icon(Icons.Outlined.StopCircle, contentDescription = null, tint = c.red, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("停止网关", color = c.red, fontSize = 12.5.sp)
                         }
                     }
                 }
             }
 
-            // Sync & Backup
+            // Native Sync & Encrypted Backup
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("同步与加密备份", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            PillBadge(if (davSync?.on == true) "已开启" else "未配置", bg = if (davSync?.on == true) c.greenSoft else c.pill, fg = if (davSync?.on == true) c.green else c.muted)
-                        }
-                        davSync?.let { ds ->
-                            if (ds.kind.isNotBlank() || ds.url.isNotBlank()) {
-                                Text("${ds.kind} · ${ds.url}", color = c.muted, fontSize = 11.sp, fontFamily = MagpieMono)
-                            }
-                            if (ds.last.isNotBlank()) {
-                                Text("上次同步：${ds.last}", color = c.muted, fontSize = 11.sp)
-                            }
-                            if (ds.error.isNotBlank()) {
-                                Text(ds.error, color = c.red, fontSize = 11.sp)
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = {
-                                    syncing = true
-                                    scope.launch {
-                                        runCatching { app.api.triggerDavSyncNow() }
-                                            .onSuccess {
-                                                davSync = it
-                                                Toast.makeText(context, it.notice.ifBlank { "同步完成" }, Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { Toast.makeText(context, "同步失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                        syncing = false
-                                    }
-                                },
-                                enabled = gatewayReady && !syncing,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(9.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                            ) {
-                                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("立即同步", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { onOpenConsole("settings") },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(0.8.dp, c.line),
-                            ) {
-                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("配置同步源", fontSize = 12.sp)
-                            }
-                        }
+                SectionHeaderText("同步与备份")
+                MagpieCard(cornerRadius = 20.dp) {
+                    GroupedListRow(
+                        title = "云端同步 (WebDAV / S3 / GitHub)",
+                        subtitle = davSync?.let {
+                            if (it.on) "${it.kind.ifBlank { "已配置" }} · ${it.last.ifBlank { it.url }}" else "未配置"
+                        } ?: "未配置",
+                        icon = Icons.Outlined.CloudSync,
+                        onClick = { showSyncSheet = true },
+                    )
+                    if (davSync?.on == true) {
+                        MagpieCardDivider(indentStart = 50.dp)
+                        GroupedListRow(
+                            title = if (syncing) "正在同步…" else "立即同步",
+                            icon = Icons.Outlined.Sync,
+                            showChevron = false,
+                            onClick = {
+                                if (!gatewayReady || syncing) return@GroupedListRow
+                                syncing = true
+                                scope.launch {
+                                    runCatching { app.api.triggerDavSyncNow() }
+                                        .onSuccess {
+                                            davSync = it
+                                            Toast.makeText(context, it.notice.ifBlank { "同步完成" }, Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { Toast.makeText(context, "同步失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                    syncing = false
+                                }
+                            },
+                        )
+                    }
+                    MagpieCardDivider(indentStart = 16.dp)
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = backupPass,
                             onValueChange = { backupPass = it },
-                            placeholder = { Text("备份加密口令（可留空）", fontSize = 12.sp) },
+                            placeholder = { Text("备份加密口令（可留空）", fontSize = 12.5.sp) },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedButton(
@@ -369,65 +411,252 @@ fun SettingsScreen(
                             },
                             enabled = gatewayReady,
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(0.8.dp, c.line),
+                            shape = RoundedCornerShape(14.dp),
                         ) {
-                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("导出加密备份 (.magpie)", fontSize = 12.sp)
+                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("导出加密备份 (.magpie)", fontSize = 13.sp)
                         }
                     }
                 }
             }
 
-            // Diagnostics & Live logs
+            // Diagnostics
             item {
-                MagpieCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("运行日志与诊断", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            IconButton(
-                                onClick = { copyToClipboard(context, "Magpie Logs", logs.joinToString("\n"), "已复制日志") },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = "复制日志", tint = c.fg2, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = { app.daemon.clearLogs() },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Outlined.DeleteSweep, contentDescription = "清空", tint = c.muted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Text(
-                            text = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR}) · Bun ${if (BuildConfig.HAS_BUN && status.hasBun) "已内置" else "未启用"}",
-                            color = c.muted,
-                            fontSize = 11.sp,
-                            fontFamily = MagpieMono,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 120.dp, max = 260.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(c.bg)
-                                .border(0.5.dp, c.line2, RoundedCornerShape(8.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp),
-                        ) {
-                            Text(
-                                text = if (logs.isEmpty()) "（暂无输出）" else logs.takeLast(80).joinToString("\n"),
-                                color = c.fg2,
-                                fontSize = 10.5.sp,
-                                fontFamily = MagpieMono,
-                                lineHeight = 14.sp,
-                            )
-                        }
-                    }
+                SectionHeaderText("诊断")
+                MagpieCard(cornerRadius = 20.dp) {
+                    GroupedListRow(
+                        title = "内核运行日志",
+                        subtitle = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR}) · ${logs.size} 行",
+                        icon = Icons.Outlined.Terminal,
+                        onClick = { showLogsSheet = true },
+                    )
                 }
             }
+        }
+    }
 
-            item { Spacer(Modifier.height(16.dp)) }
+    if (showSyncSheet) {
+        NativeDavSyncSheet(
+            current = davSync,
+            gatewayReady = gatewayReady,
+            onSave = { url, user, password, passphrase, endpoint, region ->
+                scope.launch {
+                    runCatching { app.api.saveDavSync(url, user, password, passphrase, endpoint, region) }
+                        .onSuccess {
+                            davSync = it
+                            showSyncSheet = false
+                            Toast.makeText(context, "同步源已保存并开始同步", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                }
+            },
+            onDisable = {
+                scope.launch {
+                    runCatching { app.api.disableDavSync() }
+                        .onSuccess {
+                            davSync = it
+                            showSyncSheet = false
+                            Toast.makeText(context, "已关闭云端同步", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { Toast.makeText(context, "操作失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                }
+            },
+            onDismiss = { showSyncSheet = false },
+        )
+    }
+
+    if (showLogsSheet) {
+        LogsModalSheet(
+            logs = logs,
+            onCopy = { copyToClipboard(context, "Magpie Logs", logs.joinToString("\n"), "已复制日志") },
+            onClear = { app.daemon.clearLogs() },
+            onDismiss = { showLogsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = c.muted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = magpieSwitchColors(),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NativeDavSyncSheet(
+    current: DavSyncView?,
+    gatewayReady: Boolean,
+    onSave: (String, String, String, String, String, String) -> Unit,
+    onDisable: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    var url by remember { mutableStateOf(current?.url.orEmpty()) }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var endpoint by remember { mutableStateOf("") }
+    var region by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.card,
+        contentColor = c.fg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("配置云端同步源", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("支持 WebDAV (https://...)、S3 (s3://bucket/prefix) 或 GitHub (github://owner/repo/prefix)。", color = c.muted, fontSize = 12.5.sp)
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("同步地址 URL") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = user,
+                onValueChange = { user = it },
+                label = { Text("用户名 / Access Key ID（可选）") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("密码 / Secret / GitHub Token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                label = { Text("端到端加密口令") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (url.startsWith("s3://", ignoreCase = true)) {
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("S3 Endpoint（如 R2/MinIO，可选）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = region,
+                    onValueChange = { region = it },
+                    label = { Text("S3 Region（可选，如 auto）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Button(
+                onClick = { onSave(url, user, password, passphrase, endpoint, region) },
+                enabled = gatewayReady && url.isNotBlank() && passphrase.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("保存并同步") }
+            if (current?.on == true) {
+                TextButton(onClick = onDisable, modifier = Modifier.fillMaxWidth()) {
+                    Text("关闭云端同步", color = c.red)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LogsModalSheet(
+    logs: List<String>,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.card,
+        contentColor = c.fg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("内核日志", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = "清空", tint = c.muted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 420.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.bg)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = if (logs.isEmpty()) "（暂无输出）" else logs.takeLast(120).joinToString("\n"),
+                    color = c.fg2,
+                    fontSize = 11.sp,
+                    fontFamily = MagpieMono,
+                    lineHeight = 16.sp,
+                )
+            }
         }
     }
 }
