@@ -393,7 +393,7 @@ func shellVersions(a *artifact.Artifact) []artifactShellVersion {
 		if v.Agent != "" && v.Agent != artifact.PageAgent {
 			if ag := sendAgentOf(v.Agent); ag != "" {
 				sv.AgentName = sendAgentNames[ag]
-			} else if n := usage.AgentName(v.Agent); n != v.Agent {
+			} else if n := usage.ShownAgent(v.Agent); n != v.Agent {
 				sv.AgentName = n
 			}
 		}
@@ -439,6 +439,7 @@ func (s *Server) artifactShellEvents(w http.ResponseWriter, r *http.Request) {
 	left := make(chan struct{})
 	go func() {
 		defer close(left)
+		defer contained("the watch for visitors' comments")
 		artifact.FollowVisitors(ctx, id)
 	}()
 	defer func() { leave(); <-left }()

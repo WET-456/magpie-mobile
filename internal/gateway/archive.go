@@ -314,8 +314,11 @@ func uploadQueued() {
 		archiveBytes -= j.bytes()
 		archiveNow = j.w.name
 		archiveQ.Unlock()
-		upload(j)
-		archivePending.Done()
+		func() {
+			defer archivePending.Done()
+			defer contained("the saving of a request in the archive")
+			upload(j)
+		}()
 	}
 }
 
@@ -355,7 +358,7 @@ func upload(j archiveJob) {
 	defer j.res.discard()
 	c := j.c
 	c.wire = nil
-	c.RequestBody, c.ResponseBody = "", ""
+	c.RequestBody, c.ResponseBody, c.in, c.out = "", "", nil, nil
 	reqBody, err1 := j.req.read()
 	resBody, err2 := j.res.read()
 	if err := errors.Join(err1, err2); err != nil {

@@ -2416,6 +2416,11 @@ function connectPanel(a, { fields, fieldBtn }) {
       // and the next line lay over the button
       parts.unshift(w, line(keepChatGPT(a), alwaysMagpie(a)));
     }
+    // Always magpie pressed there: the notice is gone, so where it stood
+    // says what it is on now, with the way back (Wangalan167673 on X)
+    else if (a.fields.find((f) => f.key === "login")?.value === "gateway") {
+      parts.unshift(line(t("{agent} stays on magpie: nothing switches at the limit or the reset.", { agent: a.name })), line(loginButton(a, t("ChatGPT, magpie at the limit"), "switch")));
+    }
     if (a.appBack) {
       const w = line(el("span", "ag-dot"), el("span", "", appBackSaid(a)));
       w.classList.add("ag-warn", "ag-app-back");
@@ -6609,9 +6614,9 @@ function renderProviders(quiet) {
     if (!key.title.includes(label)) key.title = (p.account && !lapsed ? accountPlan(p.account) : label) + " · " + key.title;
     const chev = el("span", "chev");
     chev.append(svg(CHEV_R, 11, 1.7));
-    // a provider on is listed, and tried, in the order the user puts it in
+    // a provider is listed, and tried, in the order the user puts it in
     // (#499): its logo is the handle, as an agent row's is
-    row.append(p.off ? icon(p.icon || "generic") : providerHandle(p, row), who, uses, key, providerSwitch(p), chev);
+    row.append(providerHandle(p, row), who, uses, key, providerSwitch(p), chev);
     // right-click: Move to Top, Move Up, Move Down, Move to Bottom (#1614),
     // Move to group, Remove (pvgroups.js); a row switched off too
     row.oncontextmenu = (ev) => { ev.preventDefault(); pvg().then(() => self.pvMenu?.(row.querySelector(".pv-handle") || row.firstChild, p, { x: ev.clientX, y: ev.clientY })); };
@@ -6667,14 +6672,15 @@ function renderProviders(quiet) {
 const pvIds = () => new Set((providers?.providers || []).map((p) => p.id));
 const pvMarkAdded = (w) => { const ids = [...pvIds()].filter((id) => !w.has(id)); ids.length && import("./pvadded.js").then(() => pvAddedQueue(ids), () => {}); };
 
-// providerHandle is an on row's logo and its handle (#499): drag, or
-// Alt+↑/↓, sets the order providers are tried in; a click opens the row.
+// providerHandle is a row's logo and its handle (#499): drag, or Alt+↑/↓,
+// sets the order providers are tried in; a click opens the row. One off
+// moves among the ones off (chen on Discord).
 let providerArranging = false;
 function providerHandle(p, row) {
   const b = el("button", "ag-handle pv-handle");
   b.type = "button";
   b.setAttribute("aria-label", t("Arrange {agent}", { agent: p.name }));
-  b.title = t("Drag to reorder — a model several providers serve goes to the higher one first · Alt+↑/↓ to move") + " · " + t("right-click to move it to the top or the bottom");
+  b.title = p.off ? t("Drag to reorder · Alt+↑/↓ to move") : t("Drag to reorder — a model several providers serve goes to the higher one first · Alt+↑/↓ to move") + " · " + t("right-click to move it to the top or the bottom");
   b.append(icon(p.icon || "generic"));
   b.onkeydown = (e) => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -6682,7 +6688,7 @@ function providerHandle(p, row) {
     e.stopPropagation();
     const up = e.key === "ArrowUp";
     // Alt+Shift+↑/↓: all the way to the top or the bottom
-    if (e.shiftKey) arrangeProvider(p.id, up ? 0 : onProviderIds().length - 1, true);
+    if (e.shiftKey) arrangeProvider(p.id, up ? 0 : onProviderIds(p.off).length - 1, true);
     else stepProvider(p.id, up ? -1 : 1, true);
   };
   b.addEventListener("click", (e) => { if (b.dataset.dragged) { e.stopPropagation(); e.preventDefault(); } });
@@ -6690,9 +6696,9 @@ function providerHandle(p, row) {
     if (providerArranging) return;
     // among the rows of its own list: no group's, or its group's
     const list = row.parentElement;
-    const rows = [...list.children].filter((r) => r.matches(".provider:not([hidden], .off)"));
+    const rows = pvMates(row);
     providerArranging = dragRows(e, b, row, list, rows,
-      (to) => arrangeProvider(p.id, shownToOn(rows[to]?.dataset.id)), () => { closeProtoMenu(); closeAgentMenu(); }, () => {
+      (to) => arrangeProvider(p.id, onProviderIds(p.off).indexOf(rows[to]?.dataset.id)), () => { closeProtoMenu(); closeAgentMenu(); }, () => {
         providerArranging = false;
         if (accountRenderPending && !accountArranging) { accountRenderPending = false; renderProviders(); }
       });
@@ -6700,14 +6706,14 @@ function providerHandle(p, row) {
   return b;
 }
 
-// While searching, a row moves among those shown, in its own group.
-const onProviderIds = () => providers.providers.filter((x) => !x.off).map((x) => x.id);
-const shownProviderIds = (id) => [...$(`.row.provider[data-id="${CSS.escape(id)}"]`)?.parentElement.children || []].filter((r) => r.matches(".provider:not([hidden], .off)")).map((r) => r.dataset.id);
-const shownToOn = (id) => (id ? onProviderIds().indexOf(id) : -1);
+// While searching, a row moves among those shown, in its own group; the
+// ones on and the ones off each keep to their own.
+const onProviderIds = (off) => providers.providers.filter((x) => !x.off === !off).map((x) => x.id);
+const pvMates = (row) => [...row?.parentElement.children || []].filter((r) => r.matches(".provider:not([hidden])") && r.matches(".off") === row.matches(".off"));
+const shownProviderIds = (id) => pvMates($(`.row.provider[data-id="${CSS.escape(id)}"]`)).map((r) => r.dataset.id);
 function stepProvider(id, by, keyboard) {
-  const shown = shownProviderIds(id), i = shown.indexOf(id);
-  if (i < 0 || i + by < 0 || i + by >= shown.length) return;
-  arrangeProvider(id, shownToOn(shown[i + by]), keyboard);
+  const shown = shownProviderIds(id), to = shown[shown.indexOf(id) + by];
+  if (to) arrangeProvider(id, onProviderIds(provById(id)?.off).indexOf(to), keyboard);
 }
 
 // Select (eiyuuzaki2333 on X: many providers added, removed one at a
@@ -6782,12 +6788,11 @@ function findProviders() {
 // its new order at once and put back if the save fails.
 async function arrangeProvider(id, to, keyboard) {
   const prev = providers;
-  const on = prev.providers.filter((p) => !p.off).map((p) => p.id);
-  const from = on.indexOf(id);
+  const off = provById(id)?.off, on = onProviderIds(off), from = on.indexOf(id);
   if (from < 0 || to < 0 || to >= on.length || to === from) return;
   on.splice(to, 0, ...on.splice(from, 1));
   let k = 0;
-  const order = prev.providers.map((p) => (p.off ? p.id : on[k++]));
+  const order = prev.providers.map((p) => (!p.off === !off ? on[k++] : p.id));
   const byId = new Map(prev.providers.map((p) => [p.id, p]));
   const handle = () => $(`.row.provider[data-id="${CSS.escape(id)}"] .pv-handle`);
   providers = { ...prev, providers: order.map((x) => byId.get(x)) };
@@ -7242,49 +7247,6 @@ function sortBy(list, items, onPick) {
 }
 // a comparer of names for a pick: A→Z, or Z→A
 const byName = (pick, nameOf = (x) => x.name) => (a, b) => (pick === "za" ? -1 : 1) * nameOf(a).localeCompare(nameOf(b));
-
-// A small highlighter for the four snippet dialects: strings, comments,
-// keywords, numbers, calls, and the env vars and flags shells care about.
-const KEYWORDS = {
-  python: /^(from|import|def|return|await|async|for|in|if|else|None|True|False)$/,
-  node: /^(import|from|const|let|await|async|new|return|function|export|default)$/,
-  shell: /^(export|curl)$/,
-  curl: /^(curl|curl\.exe)$/,
-};
-function highlight(code, lang) {
-  const re = lang === "node"
-    ? /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\/\/.*)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)|(\s+|.)/g
-    : /("(?:[^"\\]|\\.)*"|'[^']*')|(#.*)|(\b\d+(?:\.\d+)?\b(?=[,\s\]}]))|(-{1,2}[A-Za-z][\w-]*)|([A-Z][A-Z0-9_]+)(?==)|([A-Za-z_][\w.]*)(?=\s*\()|([A-Za-z_][\w.]*)|(\\\n|`\n)|(\s+|.)/g;
-  const out = document.createDocumentFragment();
-  const kw = KEYWORDS[lang] || KEYWORDS.shell;
-  let m;
-  while ((m = re.exec(code))) {
-    // an unquoted value after "=" is a string too; found here, as a
-    // lookbehind in the pattern is a syntax error before Safari 16.4 (#220)
-    if (lang !== "node" && !m[1] && code[m.index - 1] === "=") {
-      const v = /\S+/y;
-      v.lastIndex = m.index;
-      const s = v.exec(code);
-      if (s) {
-        out.append(el("span", "tk-s", s[0]));
-        re.lastIndex = m.index + s[0].length;
-        continue;
-      }
-    }
-    let cls = "";
-    if (lang === "node") {
-      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n";
-      else if (m[4]) cls = kw.test(m[4]) ? "k" : "f"; else if (m[5] && kw.test(m[5])) cls = "k";
-    } else {
-      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n"; else if (m[4]) cls = "o";
-      else if (m[5]) cls = "v"; else if (m[6]) cls = kw.test(m[6]) ? "k" : "f"; else if (m[7] && kw.test(m[7])) cls = "k";
-      else if (m[9]) cls = "o";
-    }
-    if (cls) out.append(el("span", "tk-" + cls, m[0]));
-    else out.append(m[0]);
-  }
-  return out;
-}
 
 // The request archive: each call, secrets out, kept in sync's S3 bucket (or Azure Blob container) or
 // else a folder here (gateway/archive*.go), read back by its Usage row. Its
@@ -7851,6 +7813,7 @@ const apartRow = (p, at = new Comment()) => p?.account?.agent === "claude" ? (im
 const agentAccountsRow = (p, at = new Comment()) => p?.id ? (import("./agentaccounts.js").then(() => at.isConnected && at.replaceWith(...agentAccountsField(p)), () => {}), [at]) : [];
 function gatewayKeysRow(p) {
   const b = el("button", "rt-cond on gw-keys", "…"), row = p?.id ? field(t("Gateway keys"), b) : [];
+  for (const n of row) n.hidden = !window.anyGatewayKey;
   if (p?.id) import("./providerkeys.js").then(() => gatewayKeysFill(p, b, row), () => {});
   return row;
 }
@@ -8288,7 +8251,10 @@ function proxyLines(items, hint, foldKeys, { lineOf = proxyLine, own = (it) => !
   draw();
   return box;
 }
-// proxyLine: one account's or key's line of proxyLines
+// proxyLine: one account's or key's line of proxyLines. The lines share one
+// import of their Test: an import() each settles in a turn of its own in
+// Chromium, and the held dialog was measured again after every one (#11275)
+let proxyTests = null;
 function proxyLine(it) {
   const k = it.k, cur = draft.accountProxies[k] || { mode: "", url: "" };
   const line = el("div", "acct-proxy");
@@ -8302,7 +8268,7 @@ function proxyLine(it) {
     draft.accountProxies[k] = { ...now, ...("url" in p && !now.mode ? { mode: "custom" } : {}), ...p };
   });
   line.append(who, row, login);
-  import("./proxies.js").then(() => proxyPickTest(line, saved, null, k), () => {});
+  (proxyTests ||= import("./proxies.js")).then(() => proxyPickTest(line, saved, null, k), () => { proxyTests = null; });
   return line;
 }
 // accountProxiesOfDraft is each account's own proxy as it is saved — the
@@ -9290,7 +9256,7 @@ function closeModal() {
     // list, gives the focus back to its option
     const sheet = $(adding ? "#addSheet" : "#pvBelow");
     if (!sheet.hidden && !$("#view-providers").hidden) {
-      const option = addReturnPick && sheet.querySelector(`[data-pick="${CSS.escape(addReturnPick)}"]`);
+      const at = `[data-pick="${CSS.escape(addReturnPick || "")}"]`, option = !adding && $("#pvDock:not([inert]) " + at) || sheet.querySelector(at);
       (option || sheet.querySelector(".find"))?.focus(NO_SCROLL);
     }
   });
@@ -9317,13 +9283,15 @@ function thumbKey(box, choices) {
 }
 // where the thumb goes under the option picked; null if not laid out
 // Rects, unscaled: WebKit's offsetLeft/Top and scrollLeft walk the siblings before (#5310)
+// By its middle: a pressed option is drawn smaller about it, its edges moved
 function thumbTo(box, on) {
   const w = on.offsetWidth;
   if (!w) return null;
   const b = box.getBoundingClientRect(), r = on.getBoundingClientRect(), s = box.offsetWidth ? b.width / box.offsetWidth : 1;
-  const to = { x: Math.round((r.left - b.left) / s - box.clientLeft + (box.scrollWidth > box.clientWidth ? box.scrollLeft : 0)), w };
+  const to = { x: Math.round(((r.left + r.right) / 2 - b.left) / s - w / 2 - box.clientLeft + (box.scrollWidth > box.clientWidth ? box.scrollLeft : 0)), w };
   // a strip that wraps: the picked one's row (top: 2px is the first's) and height
-  if (box.clientHeight > on.offsetHeight + 8) Object.assign(to, { y: Math.round((r.top - b.top) / s - box.clientTop + (box.scrollHeight > box.clientHeight ? box.scrollTop : 0)) - 2, h: on.offsetHeight });
+  const h = on.offsetHeight;
+  if (box.clientHeight > h + 8) Object.assign(to, { y: Math.round(((r.top + r.bottom) / 2 - b.top) / s - h / 2 - box.clientTop + (box.scrollHeight > box.clientHeight ? box.scrollTop : 0)) - 2, h });
   return to;
 }
 const thumbAt = (p) => ({ transform: p.y ? `translate(${p.x}px, ${p.y}px)` : `translateX(${p.x}px)`, width: p.w + "px" });
@@ -13703,33 +13671,6 @@ async function startImport(agent, accessOnly = false) {
   document.querySelector(".signing.import textarea")?.focus();
 }
 
-// the readings in: the open editor's accounts drawn again, not the page
-// and the editor around them (#5310); the focus kept on the same control
-// of the same account (by its first class: a refresh pressed is busy), as
-// the readings add controls before it. A question asked over the editor
-// (confirmAsk: Codex's Sign out, a reset) is left up: both ways out of it
-// draw the editor, with the readings, again (#3943)
-function redrawAccounts(agent) {
-  const p = provById(editing);
-  if (p?.account?.agent !== agent || confirmAsk?.isConnected || $(".editor .rename-in, .editor input:focus, .signing.import textarea:focus")) return;
-  const old = !accountArranging && !providerArranging && $("#modal:not(.out) .editor .accts:not(.keys)");
-  if (!old) return renderProviders(true);
-  const f = document.activeElement, id = old.contains(f) && f.closest(".acc")?.dataset.accountId;
-  const same = (l) => [...(l.querySelector(`[data-account-id="${CSS.escape(id)}"]`)?.getElementsByTagName(f.tagName) || [])].filter((x) => x.classList[0] == f.classList[0]);
-  const at = id ? same(old).indexOf(f) : -1, list = renderAccounts(p.account, p), body = old.closest(".ebody"), top = body?.scrollTop;
-  // one still to come keeps its bars: the loading bird may be on them
-  window.skelKeep?.(old, list);
-  old.replaceWith(list);
-  // the place kept, as a full draw keeps it: the focus taken out moved it (scroll anchoring)
-  if (body) body.scrollTop = top;
-  fieldInputs(list.parentElement.previousElementSibling, list);
-  // given back, not pressed: what was pressed stays held where it was
-  modalRefocus = true;
-  same(list)[at]?.focus(NO_SCROLL);
-  modalRefocus = false;
-  holdModal();
-}
-
 // quotaError says why an allowance can't be read, the raw error in the tooltip.
 // SIGN_IN_GONE: a read saying the sign-in is gone (signInGone)
 const SIGN_IN_GONE = /sign-in has (expired|lapsed)|sign in again/i;
@@ -14028,7 +13969,23 @@ function appendGroupRate(parent, p, key) {
   badge.title = t("Relay group rate");
   parent.append(badge);
 }
-function keyOf(p, id) { return id ? p?.keyList?.find((k) => k.id === id) : undefined; }
+// keyPlace: where the key of that id is in p's list, -1 for none, by an
+// index made once for the list. Routing asks for every key of every
+// request it draws, and with hundreds of keys each looked through the
+// whole list (#3164). A key that isn't where the index has it (a drag
+// reorders the list in place) is looked for, and the index made again.
+const keyPlaces = new WeakMap(); // keyList → key id → place
+function keyPlace(p, id) {
+  const ks = id && p?.keyList;
+  if (!ks) return -1;
+  let at = keyPlaces.get(ks);
+  if (!at) keyPlaces.set(ks, at = new Map(ks.map((k, i) => [k.id, i])));
+  if (ks[at.get(id)]?.id === id) return at.get(id);
+  const i = ks.findIndex((k) => k.id === id);
+  if (i >= 0) keyPlaces.delete(ks);
+  return i;
+}
+function keyOf(p, id) { return p?.keyList?.[keyPlace(p, id)]; }
 // shownOf: an account's user, or with key a key's id, of the provider
 // pid; kept, what the record kept, for a key no longer listed
 function shownOf(pid, user, key, kept) {
@@ -14425,7 +14382,7 @@ function quotaText(w) {
   // started again at its reset since it was read: unknown, never "100% left"
   if (w.notReadSince) return t("Reset {when}, not read since", { when: resetClock(new Date(w.notReadSince)) });
   // a Text row's display is said in the reader's language (the image row's "Used up" and "Unknown", #6160)
-  if (quotaNoShare(w)) return t(w.display || "No allowance reported");
+  if (quotaNoShare(w)) return quotaWord(w.display || "No allowance reported");
   const used = to100(w.used);
   const n = quotaLeft ? 100 - used : used;
   const pct = t(quotaLeft ? "{n} left" : "{n} used", { n: (Number.isInteger(n) ? n : n.toFixed(1)) + "%" });
@@ -15724,7 +15681,13 @@ let quotaHist = []; // each account's windows over time, for the curves (#651)
 // that read last comes back at once, however soon again (?open=1, usage.go).
 const QUOTAS_OPEN_GAP = 30e3;
 let quotasAskedAt = -Infinity;
+// usageOff: the Usage page's Refresh every is Off (renderUsageEvery keeps
+// it), so allowances are read when the reader presses a refresh and at no
+// other time: what the page shows by itself is what was read last
+// (?kept=1, usage.go), in the window and the tray panel (VIDDsys39 on X).
+const usageOff = () => { try { return localStorage.getItem("magpie.usageEvery") === "0"; } catch { return false; } };
 function quotasOpened() {
+  if (usageOff()) return loadQuotas();
   const bg = mode === "panel" && state?.settings?.quotaEvery && state.settings.quotaReads !== "asked";
   return loadQuotas(bg ? "open" : performance.now() - quotasAskedAt >= QUOTAS_OPEN_GAP);
 }
@@ -15752,7 +15715,7 @@ function loadQuotas(asked, again) {
       // the curves come on their own: the allowances now never wait for
       // them (a remote magpie's history can take seconds; #3192)
       loadQuotaHist();
-      return api("usage/quotas" + (asked ? "?asked=1" + (asked === "all" ? "&all=1" : asked === "open" ? "&open=1" : "") : ""), undefined, (h) => { reading = h.get("X-Magpie-Reading") === "1"; });
+      return api("usage/quotas" + (asked ? "?asked=1" + ({ all: "&all=1", open: "&open=1" }[asked] || "") : usageOff() ? "?kept=1" : ""), undefined, (h) => { reading = h.get("X-Magpie-Reading") === "1"; });
     })
     .then((q) => {
       // an answer that isn't a list of cards is a read that failed: what
@@ -16935,8 +16898,17 @@ function flashCard(card, target = card, elapsed = 0) {
   };
 }
 
+// The card, or the account's row in one, that a menu bar cell names; a key's
+// balance shown on its plan's card (keyCards): that card.
+function quotaCardAt(box, name) {
+  const id = CSS.escape(name);
+  return box.querySelector(`[data-card="${id}"]`) || box.querySelector(`[data-bal-card="${id}"]`) || box.querySelector(`[data-provider="${id}"]`);
+}
+
 // A focus refresh rebuilds quota cards. Carry the active animation's time
 // to its replacement, preserving scroll position and the remaining duration.
+// The one asked for stays where it was in sight: accounts read in above it
+// pushed it out, with the scroll put back as it was (#5215).
 function keepQuotaFlash(box) {
   const view = box.closest(".view"), scroll = view?.scrollTop;
   const flashes = [...box.querySelectorAll(".subscription-card.flash, .pq-card.flash")].flatMap((card) => {
@@ -16946,6 +16918,12 @@ function keepQuotaFlash(box) {
       : `.subscription-card[data-provider="${CSS.escape(card.dataset.provider)}"]`;
     return [{ selector, elapsed: animation.currentTime || 0 }];
   });
+  // how far it is inside the view, from its top and from its foot
+  const inside = (x) => {
+    const r = x.getBoundingClientRect(), v = view.getBoundingClientRect();
+    return [r.top - v.top, v.bottom - r.bottom];
+  };
+  const asked = flashes.length && view && quotaCardAt(box, quotaFlashed), was = asked && inside(asked);
   return () => {
     for (const { selector, elapsed } of flashes) {
       const card = box.querySelector(selector);
@@ -16953,6 +16931,14 @@ function keepQuotaFlash(box) {
     }
     if (flashes.length && view) {
       view.scrollTop = scroll;
+      const now = was && Math.min(...was) > -1 && quotaCardAt(box, quotaFlashed);
+      if (now) {
+        view.scrollTop += inside(now)[0] - was[0];
+        // grown itself: its foot comes in too, while its top stays. By whole
+        // pixels: WebKit cuts the rest off, and redraws would add that up
+        const [top, foot] = inside(now);
+        if (foot < 0) view.scrollTop += Math.min(Math.ceil(-foot), top);
+      }
       readerLeaves(view);
     }
   };
@@ -16965,9 +16951,7 @@ function focusQuotaCard() {
   const box = mode === "panel" ? $("#panelQuota") : $("#subscriptionUsage");
   if (mode === "panel") setPanelTab("usage");
   else if (view !== "usage" || magpie.call("usage", "tab") !== "usage") return;
-  const id = CSS.escape(quotaFocus);
-  // a key's balance shown on its plan's card (keyCards): that card
-  const target = box.querySelector(`[data-card="${id}"]`) || box.querySelector(`[data-bal-card="${id}"]`) || box.querySelector(`[data-provider="${id}"]`);
+  const target = quotaCardAt(box, quotaFocus);
   // The one asked for is unfolded and opened in full.
   const quota = quotas?.find((q) => trayCardID(q) === quotaFocus);
   if (quota?.user && window.setQuotaAllFolded?.(quota.provider, false)) return;
@@ -16979,6 +16963,7 @@ function focusQuotaCard() {
     if (quotas && !quotasLoading) quotaFocus = "";
     return;
   }
+  quotaFlashed = quotaFocus;
   quotaFocus = "";
   flashCard(target.closest(".subscription-card, .pq-card"), target);
 }
@@ -17905,8 +17890,14 @@ function creditsRow(q, cls) {
   row.dataset.user = q.user;
   row.append(say, creditsButton(q));
   // unless a cap the user set holds it below 100%, before any are spent;
-  // and a Codex account's first and last, one of them at most
-  if (on) modDraw("creditsHeldSay", () => import("./creditscap.js"), () => { creditsHeldSay(q, say); if (!q.wallet) creditsCases(q, row); });
+  // and a Codex account's first and last, one of them at most. Drawn once
+  // the module is in, they don't push out the card asked for (#5215)
+  if (on) modDraw("creditsHeldSay", () => import("./creditscap.js"), () => {
+    const box = row.closest("#panelQuota, #subscriptionUsage"), back = box && keepQuotaFlash(box);
+    creditsHeldSay(q, say);
+    if (!q.wallet) creditsCases(q, row);
+    back?.();
+  });
   return row;
 }
 function creditsTitle(on, q) {
@@ -18996,6 +18987,7 @@ function ledRankEdges(box) {
 }
 
 let quotaFocus = ""; // pending provider/account card requested by the menu bar
+let quotaFlashed = ""; // the last one brought into sight
 let quotaFocusUntil = 0; // expire before a late quota response can move the reader
 let sessions = null; // { sessions, terminal, dirs }
 function fmtBytes(n) {
@@ -19184,7 +19176,7 @@ function chooseFont(key, value) {
   fontDrafts[key] = { value, revision };
   window.desktopFonts.apply(fontChoices(prefs));
   renderFonts(prefs);
-  return savePrefs({ ...prefsKeep(prefs), [key]: value }).finally(() => {
+  return savePrefs({}, { [key]: value }).finally(() => {
     if (fontDrafts[key]?.revision === revision) delete fontDrafts[key];
     window.desktopFonts.apply(fontChoices(prefs));
     renderFonts(prefs);
@@ -19747,6 +19739,7 @@ function renderSettings() {
   // and the 5-hour windows started at times of day, so they line up with
   // it, drawn by autoresetown.js
   modDraw("renderWarmAt", () => import("./autoresetown.js"), () => {
+    renderWarmQuiet(s);
     renderWarmAt($("#warmAtSegs"), $("#warmAtSub"), warmTimes(s.codexWarmAts, s.codexWarmAt), s.codexWarmup, "",
       (v) => savePrefs({ ...keep, codexWarmAts: v, codexWarmAt: v[0] || "" }));
     renderWarmAt($("#claudeWarmAtSegs"), $("#claudeWarmAtSub"), warmTimes(s.claudeWarmAts, s.claudeWarmAt), s.claudeWarmup, t("Sent through Claude Code."),
@@ -20540,7 +20533,7 @@ const AGENT_PREFS = {
   // the subagents' switch and their model side by side: the model of
   // another provider's takes a GPT lead's subagents only with it on
   // (zhb10087 on X)
-  codex: ["codexAgentsV1Row", "codexSubagentModelRow", "codexOpenRow", "codexServiceTierRow", "codexClientRow", "fullContextRow", "codexAsyncRow", "codexTitlesRow", "codexDescriptionsRow", "codexPredictionsRow", "codexSuggestionsRow", "codexAutoReviewRow", "codexMemoriesRow", "codexImagesRow"],
+  codex: ["codexAgentsV1Row", "codexSubagentModelRow", "codexOpenRow", "codexServiceTierRow", "codexClientRow", "fullContextRow", "codexAsyncRow", "codexTitlesRow", "codexDescriptionsRow", "codexPredictionsRow", "codexSuggestionsRow", "codexSmallModelRow", "codexAutoReviewRow", "codexMemoriesRow", "codexImagesRow"],
   claude: ["fullContextRow"],
   grok: ["fullContextRow"],
 };
@@ -20697,6 +20690,7 @@ function renderAgentPrefs() {
   renderCodexDescriptions(s);
   renderCodexPredictions(s);
   renderCodexSuggestions(s);
+  renderCodexSmall(s);
   renderCodexAutoReview(s);
   renderCodexMemories();
   renderCodexSubagentModel();
@@ -20841,6 +20835,10 @@ function renderCodexTitles(s) { codexSidePick(s, "codexTitles", "Codex thread ti
 // the model the Codex app's prompt suggestions go on (@0xcb198609 on X);
 // Codex's own setting turns them off, said in the row's tooltip
 function renderCodexSuggestions(s) { codexOwnPick(s, "codexSuggestions", "Codex prompt suggestions", "codex-suggestions"); }
+
+// the stand-in for the small model Codex asks for in the background,
+// where the conversation's providers lack it (#11705)
+function renderCodexSmall(s) { codexPick(s, "codexSmallModel", "Codex small-model stand-in", "codex-small", [{ value: "", label: t("None"), icon: "generic", reset: true }]); }
 
 // Codex's auto-review model (#938)
 function renderCodexAutoReview(s) {
@@ -21139,6 +21137,8 @@ const MASK_ACT_SUB = {
 // last 30s at once (#3469); an older one may be stale, so it waits (#4057).
 let updateBusy = false, updateLast = null;
 const updateSeq = new WeakMap(), seqOf = (r) => updateSeq.get(r) || 0;
+// a newer version this Mac's macOS is too old for: none comes until it is newer
+const heldBack = (h) => t("Up to date for macOS {have} · {v} needs macOS {needs} or newer", { have: h.have, v: h.version, needs: h.needs });
 
 async function renderUpdate(r, u) {
   const seq = seqOf(r);
@@ -21287,8 +21287,9 @@ async function renderUpdate(r, u) {
       // Stable's and Daily's say the newest out (ylspcm on X); newer than
       // the channel's, that nothing comes until it passes (realfxw on X)
       sub.textContent = t(u.ahead ? "Newer than {c}'s {d}; it updates once {c} passes it" : u.channel == "daily" ? "Up to date on Daily" : u.channel ? "Up to date on Stable" : "Up to date", { c: t(u.channel == "daily" ? "Daily" : "Stable"), d: u.latest }) + (u.newest ? " · " + t("{v} is out on Every version", { v: u.newest }) : "");
-      if (u.ahead) sub.classList.add("wraps");
-      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({ ...prefsKeep(prefs), updateChannel: "" }));
+      if (u.held) sub.textContent = heldBack(u.held);
+      if (u.ahead || u.held) sub.classList.add("wraps");
+      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({}, { updateChannel: "" }));
       btn(t("Check"), check);
       break;
     case "error":
@@ -21308,15 +21309,9 @@ async function renderUpdate(r, u) {
       if (u.latest) page();
       break;
     case "blocked": {
-      // the new version didn't start here (#894): why, and what to do
-      const b = u.blocked || {};
-      sub.textContent = b.policy
-        ? t("{v} didn't start on this computer: Windows' Smart App Control (or another app control policy) blocked the new version, which isn't signed. magpie stays on {cur}. Download it and run it yourself, or turn Smart App Control off and check again", { v: u.latest || b.version, cur: u.current })
-        : t("{v} didn't start on this computer, so magpie stays on {cur}", { v: u.latest || b.version, cur: u.current }) + (b.error ? " · " + b.error : "");
-      sub.title = b.error || u.error || "";
-      sub.classList.add("wraps");
-      if (u.url) btn(t("Download"), open);
-      btn(t("Check"), check);
+      // the new version didn't start here (#894), in versionrow.js
+      const at = seqOf(r);
+      import("./versionrow.js").then(() => r.isConnected && seqOf(r) === at && blockedRow(r, u, btn, check, open), statusErr);
       break;
     }
     case "": // not asked yet: with automatic updates off, only this asks
@@ -21389,7 +21384,7 @@ function prefsKeep(s) {
     trayUsages: s.trayUsages || [],
     redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, redactImagesOff: !!s.redactImagesOff, redactImagesStrict: !!s.redactImagesStrict, codexWarmup: s.codexWarmup || "",
     claudeWarmup: s.claudeWarmup || "", codexWarmAt: s.codexWarmAt || "", claudeWarmAt: s.claudeWarmAt || "",
-    codexWarmAts: warmTimes(s.codexWarmAts, s.codexWarmAt), claudeWarmAts: warmTimes(s.claudeWarmAts, s.claudeWarmAt), workbuddyCheckin: !!s.workbuddyCheckin, traeCheckin: !!s.traeCheckin, minimaxCheckin: !!s.minimaxCheckin, qoderCheckin: !!s.qoderCheckin, checkinAt: s.checkinAt || "", noStats: !!s.noStats, noUsageStats: !!s.noUsageStats, signInLinkOnly: !!s.signInLinkOnly, skillCheckOff: !!s.skillCheckOff,
+    codexWarmAts: warmTimes(s.codexWarmAts, s.codexWarmAt), claudeWarmAts: warmTimes(s.claudeWarmAts, s.claudeWarmAt), codexWarmQuiet: s.codexWarmQuiet || "", claudeWarmQuiet: s.claudeWarmQuiet || "", workbuddyCheckin: !!s.workbuddyCheckin, traeCheckin: !!s.traeCheckin, minimaxCheckin: !!s.minimaxCheckin, qoderCheckin: !!s.qoderCheckin, checkinAt: s.checkinAt || "", noStats: !!s.noStats, noUsageStats: !!s.noUsageStats, signInLinkOnly: !!s.signInLinkOnly, skillCheckOff: !!s.skillCheckOff,
     replyModel: s.replyModel || "", noLoopGuard: !!s.noLoopGuard, claudeLeanPrompt: !!s.claudeLeanPrompt, claudeNoExtraUsage: !!s.claudeNoExtraUsage, claudeRegionHold: !!s.claudeRegionHold, claudeWaysOut: s.claudeWaysOut || [], claudePrintMode: !!s.claudePrintMode, refusalRetries: s.refusalRetries ?? null, retryAfterCap: s.retryAfterCap ?? null, keepHeldAfter: s.keepHeldAfter ?? null, retryCount: s.retryCount ?? null, retryCodes: s.retryCodes || "", passCodes: s.passCodes || "",
     noUpdatePill: !!s.noUpdatePill, whatsNew: s.whatsNew || "", noWhatsNew: !!s.noWhatsNew, noAutoUpdate: !!s.noAutoUpdate, updateEvery: s.updateEvery || 360, autoRestart: !!s.autoRestart, noAutoDownload: !!s.noAutoDownload, updateChannel: s.updateChannel || "",
     trayUsage: s.trayUsage || "", trayUsageEvery: s.trayUsageEvery || 3, trayNoLogos: !!s.trayNoLogos, trayAnthropicMark: !!s.trayAnthropicMark, trayNoBird: !!s.trayNoBird, trayNoNumber: !!s.trayNoNumber, trayNoActivity: !!s.trayNoActivity, trayPace: !!s.trayPace, trayNoCost: !!s.trayNoCost, trayWindows: s.trayWindows || {}, vision: s.vision || "", visionEffort: s.visionEffort || "", searcherEffort: s.searcherEffort || "", imageGen: s.imageGen || "", videoGen: s.videoGen || "", speechToText: s.speechToText || "", textToSpeech: s.textToSpeech || "", imageTimeout: s.imageTimeout || 0, classifyTimeout: s.classifyTimeout || 0, searcher: s.searcher || "", searchFirst: s.searchFirst || "", currency: s.currency || "usd", totalCurrency: s.totalCurrency || "", trayCurrency: s.trayCurrency || "",
@@ -21400,10 +21395,17 @@ function prefsKeep(s) {
 // savePrefs sends what the page was drawn with (prefsBase) and the choice
 // made on it. Saves go one after another, each with the choices before it:
 // two quick ones (a theme, then a language) undid each other. The page is
-// drawn again once the last is in.
-let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0;
-function savePrefs(body) {
-  const change = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k])));
+// drawn again once the last is in, but not for a theme alone (prefsDraw):
+// the page and its picker show it already, and drawing every page of
+// Settings again held up its fade. sure is a choice made elsewhere, not on
+// what the page was drawn with.
+let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0, prefsDraw = false;
+function savePrefs(body, sure = {}) {
+  const change = { ...Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k]))), ...sure };
+  // the rows' keep is prefsBase itself: the next choice is made on this one,
+  // so a switch set back before its save has answered is sent too
+  Object.assign(prefsBase, change);
+  if (Object.keys(change) + "" !== "theme") prefsDraw = true;
   prefsQueued++;
   // a save waiting its turn counts as under way
   prefsQueue = writingPrefs(prefsQueue.catch(() => {}).then(async () => {
@@ -21416,14 +21418,16 @@ function savePrefs(body) {
       if (state) state.settings = prefs;
       await wordsFor(prefs.lang); // a language just picked
     } catch (e) {
-      failed = true;
+      failed = prefsDraw = true;
       statusErr(e);
     }
     if (--prefsQueued) return;
     // what is saved, a choice that failed put back
+    const draw = prefsDraw || prefs.theme !== themePicked, but = (s) => JSON.stringify({ ...s, theme: 0 });
     themePicked = null;
+    prefsDraw = false;
     const spoke = applyPrefs(prefs);
-    renderSettings();
+    if (draw || but(rowsOf) !== but(prefs)) renderSettings(); else rowsOf = prefs;
     if (spoke) { renderAgents(); providers = null; usage = null; }
     if (!failed) status(t("Saved"), "ok", 1500);
   }));
@@ -21764,9 +21768,9 @@ function hold(h) {
     let want = v.scrollTop + d;
     const max = v.scrollHeight - v.clientHeight;
     // a view at its top when clicked stays there: a line come in above what
-    // was clicked (less than its height) moves it down, not the view (#2134,
-    // #961, 10-22)
-    if (h.top && want > 0 && Math.abs(d) < a[0].getBoundingClientRect().height) want = 0;
+    // was clicked (less than its height then, h.top: it may be gone, #2276)
+    // moves it down, not the view (#2134, #961, 10-22)
+    if (want > 0 && Math.abs(d) < h.top) want = 0;
     // a view at its top when clicked stays there rather than be given room
     // to scroll down: a chip saved in the panel's Profiles came in above the
     // button held, and room made for the button slid the chip up under the
@@ -21838,7 +21842,7 @@ addEventListener("click", (e) => {
   for (let n = from; n && n !== v; n = n.parentElement) {
     for (const m of [n, n.previousElementSibling, n.nextElementSibling]) if (m instanceof HTMLElement && m.offsetParent) chain.push([m, onScreen(m, v), pathIn(v, m)]);
   }
-  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 } : null;
+  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 && (chain.find(([n]) => n.offsetHeight)?.[0].offsetHeight || 1) } : null;
   heldSizes.disconnect();
   if (held) for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
   if (held && !holding) { holding = true; requestAnimationFrame(keepHeld); }
@@ -21975,7 +21979,7 @@ function syncURL() {
   if (view === "settings") q.set("tab", setShown); else q.delete("tab");
   q.delete("q"); // Plugins' q is looked for once (start.js)
   const s = q.size ? "?" + q : location.pathname;
-  if (s !== location.search) history.replaceState(null, "", s);
+  if (s !== location.search) history.replaceState(history.state, "", s); // webback.js's note of where the entry is stays
 }
 if (mode === "window") for (const b of $("#nav").querySelectorAll("button[data-view]")) {
   // beside the sidebar the selection goes as the finger comes down, as the
@@ -21993,8 +21997,15 @@ function setGatewayMode(on, why) {
   document.body.classList.toggle("gateway-mode", on);
   if (mode !== "window") return;
   navHides();
-  if (gatewayHides(view)) show("providers");
+  leaveGone();
   navSubs();
+}
+// leaveGone goes off a page that is gone here: the one shown, or the one on
+// its way, whose files are still being read (windowparts.js). Judged by the
+// page shown alone, a reload of Sessions in gateway mode landed on Providers.
+function leaveGone() {
+  const v = window.comingView || view, to = gatewayHides(v) ? "providers" : offView(v);
+  if (to !== v) show(to);
 }
 // offView: v, or the page a plugin switched off sends it to (yyddbds)
 function offView(v) {
@@ -22029,13 +22040,13 @@ function applyFeatures(list) {
   if (mode !== "window") return;
   navHides();
   window.routingGroupsHome?.();
-  if (offView(view) !== view) show(offView(view));
+  leaveGone();
   setSetTab(setTab);
   navSubs();
 }
 function renderBuiltins(box, list, done) {
   const broken = list.find((f) => f.broken)?.broken;
-  const rows = list.flatMap((f) => {
+  const rows = list.filter((f) => !f.optional).flatMap((f) => { // those are installed: pluginown.js
     const r = el("div", "row pref feat-row");
     r.dataset.id = f.id;
     const who = el("div", "who");

@@ -410,6 +410,7 @@ var notYet = map[string]string{
 	"POST /api/settings/codex-reset-lead":        S2, // api.go
 	"POST /api/settings/codex-reset-days":        S2, // api.go
 	"POST /api/settings/codex-reset-wait":        S2, // api.go
+	"POST /api/settings/codex-small":             S2, // api.go
 	"POST /api/settings/codex-suggestions":       S2, // api.go
 	"POST /api/settings/codex-titles":            S2, // api.go
 	"POST /api/settings/codex-warm-at":           S2, // api.go
@@ -537,6 +538,7 @@ var notYet = map[string]string{
 	"GET /api/library/mcp-icon/{name}":           W,  // library.go
 	"GET /api/library/market/servers":            L,  // library.go
 	"GET /api/library/market/skills":             L,  // library.go
+	"GET /api/library/market/skill-repos":        L,  // library.go: GitHub's, beside it
 	"GET /api/library/market/pi":                 L,  // library.go
 	"GET /api/library/market/claude":             L,  // library.go
 	"GET /api/library/plugin-tags":               L,  // library.go: the newer release tags a pinned plugin is offered; plugins have no update command yet
