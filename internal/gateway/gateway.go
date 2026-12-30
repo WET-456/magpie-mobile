@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -1265,6 +1267,35 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	// and an edit of providers.json made by hand reaches the agents' own
 	// model lists, as a save in the window does (sarosaka1023 on X)
 	bg.Go("provider.FollowEdits", provider.FollowEdits(freshCtx, filememo.OthersEvery))
+	if runtime.GOOS == "android" {
+		// Pre-load the exported Android CA bundle into Go's SystemCertPool and
+		// warm the Bun plugin host when Bun plugins are enabled so the first
+		// chat turn doesn't pay ~300ms TLS root parsing or ~1s Bun cold start.
+		bg.Go("androidWarmup", func() {
+			_, _ = x509.SystemCertPool()
+			if !plugin.HasBun() {
+				return
+			}
+			hasBunPlugin := false
+			for _, e := range plugin.Load().Plugins {
+				if !e.Off && !plugin.InMagpieOnly(plugin.Target(e.Spec)) {
+					hasBunPlugin = true
+					break
+				}
+			}
+			if !hasBunPlugin {
+				return
+			}
+			select {
+			case <-freshCtx.Done():
+				return
+			case <-time.After(400 * time.Millisecond):
+			}
+			wctx, cancel := context.WithTimeout(freshCtx, 30*time.Second)
+			defer cancel()
+			_ = plugin.Warm(wctx)
+		})
+	}
 	// and the MCP hub's servers that the Library no longer gives are ended
 	// It reads MCPHub, which a test swaps, so the gateway's end waits for
 	// it: once ListenAndServe has returned, nothing it started still looks.

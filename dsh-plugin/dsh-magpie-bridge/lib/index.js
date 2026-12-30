@@ -10,722 +10,532 @@ export const inject = ['llm']
 
 const PROVIDER_ID = 'magpie'
 const DEFAULT_BASE_URL = 'http://127.0.0.1:3425/v1'
-const DSH_USER_AGENT = 'deepseek-harness/0.3.0 (+https://github.com/deepseek-ai/deepseek-harness)'
-const COMPACTION_HEADROOM_TOKENS = 65536
-const DEFAULT_CONTEXT_WINDOW = 262144
-const DEFAULT_MAX_TOKENS = 32768
+const DSH_UA = 'deepseek-harness/0.3.0 (+https://github.com/deepseek-ai/deepseek-harness)'
+const DEFAULT_CW = 262144
+const DEFAULT_MAX_OUT = 32768
+const COMPACT_HEADROOM = 65536
+const MAX_IMG_BYTES = 4 * 1024 * 1024
 
-const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const STRENGTH_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const EFFORT_LABELS = {
-  none: { name: 'None', description: '关闭思考，直接回答' },
-  minimal: { name: 'Minimal', description: '最少思考，最快' },
-  low: { name: 'Low', description: '轻量思考，适合简单问答' },
-  medium: { name: 'Medium', description: '均衡质量与速度' },
-  high: { name: 'High', description: '深度思考，适合复杂编码' },
-  xhigh: { name: 'Extra high', description: '超高思考强度' },
-  max: { name: 'Max', description: '最强思考' },
-  ultra: { name: 'Ultra', description: '极限思考（网关直通）' },
-}
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const STRENGTHS = EFFORTS.slice(1)
+const EFFORT_CHOICES = Object.fromEntries([
+  ['none', 'None', '关闭思考，直接回答'],
+  ['minimal', 'Minimal', '最少思考，最快'],
+  ['low', 'Low', '轻量思考，适合简单问答'],
+  ['medium', 'Medium', '均衡质量与速度'],
+  ['high', 'High', '深度思考，适合复杂编码'],
+  ['xhigh', 'Extra high', '超高思考强度'],
+  ['max', 'Max', '最强思考'],
+  ['ultra', 'Ultra', '极限思考（网关直通）'],
+].map(([id, label, description]) => [id, { id, name: label, description }]))
 
-const STOCK_DSH_PROVIDERS = new Set(['', 'deepseek', 'deepseek-account', 'llm-deepseek'])
-const STOCK_DSH_MODELS = new Set(['', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'])
+const STOCK_PROVIDERS = new Set(['', 'deepseek', 'deepseek-account', 'llm-deepseek'])
+const STOCK_MODELS = new Set(['', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'])
+const STALE_SOCK = new Set(['ECONNRESET', 'EPIPE', 'ERR_SOCKET_CLOSED', 'ECONNABORTED'])
+const SKIP_TEXT_TYPES = new Set(['reasoning', 'thinking', 'tool-call', 'tool_use', 'function_call'])
+const EMPTY = []
+const ABORT_EVENT = { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Request aborted' } } }
 
-function asRecord(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : undefined
-}
+const AGENT_OPTS = { keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 8, maxFreeSockets: 4 }
+const httpAgent = new http.Agent(AGENT_OPTS)
+const httpsAgent = new https.Agent(AGENT_OPTS)
 
-function asArray(v) {
-  return Array.isArray(v) ? v : undefined
-}
+const obj = v => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : undefined)
+const str = v => (typeof v === 'string' ? v : undefined)
+const posInt = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined)
+const stripPrefix = m => { const s = String(m || ''); return s.startsWith(`${PROVIDER_ID}/`) ? s.slice(PROVIDER_ID.length + 1) : s }
+const joinText = blocks => blocks.map(b => (typeof b === 'string' ? b : str(b?.text) || '')).filter(Boolean).join('\n')
+const failEvent = (msg, status, retryAfterMs) => ({ type: 'finish', reason: { kind: 'error', failure: classifyFailure(msg, status, retryAfterMs) } })
+const abortErr = signal => signal?.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' })
 
-function textOf(v) {
-  return typeof v === 'string' ? v : undefined
-}
-
-function numOf(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined
-}
-
-function normalizeEffort(raw) {
-  if (typeof raw !== 'string') return undefined
-  const level = raw.trim().toLowerCase()
-  return EFFORT_ORDER.includes(level) ? level : undefined
-}
-
-function canonicalEfforts(values) {
-  if (!Array.isArray(values)) return undefined
-  const out = []
-  for (const v of values) {
-    const raw = typeof v === 'object' && v !== null ? (v.effort ?? v.id ?? v.level) : v
-    const level = normalizeEffort(raw)
-    if (level && !out.includes(level)) out.push(level)
-  }
-  if (out.length === 0) return undefined
-  return EFFORT_ORDER.filter(level => out.includes(level))
-}
-
-function effortsFor(efforts) {
-  const allowed = new Set(efforts ?? [])
-  return EFFORT_ORDER.filter(level => allowed.has(level)).map(level => {
-    const info = EFFORT_LABELS[level] ?? { name: level, description: '' }
-    return { id: level, name: info.name, description: info.description }
-  })
-}
-
-function defaultOutputBudget(contextWindow, outputLimit) {
-  const limit = outputLimit ?? DEFAULT_MAX_TOKENS
-  if (!contextWindow) return limit
-  const room = Math.max(1, Math.floor(contextWindow / 4), Math.floor(contextWindow / 2) - COMPACTION_HEADROOM_TOKENS)
-  return Math.min(limit, room)
-}
-
-function requiresResponsesApi(nativeEndpoints) {
-  const list = Array.isArray(nativeEndpoints) ? nativeEndpoints : []
-  if (list.some(e => typeof e === 'string' && e.includes('/chat/completions'))) return false
-  return list.some(e => typeof e === 'string' && e.includes('/responses'))
+function defaultBudget(cw, out) {
+  const limit = out ?? DEFAULT_MAX_OUT
+  return cw ? Math.min(limit, Math.max(1, cw >> 2, (cw >> 1) - COMPACT_HEADROOM)) : limit
 }
 
 function displayNameFor(raw) {
-  const id = typeof raw?.id === 'string' ? raw.id.trim() : ''
-  const name = typeof raw?.display_name === 'string' ? raw.display_name.trim()
-    : (typeof raw?.name === 'string' ? raw.name.trim() : '')
-  if (!name) return id
-  const label = typeof raw?.magpie_label === 'string' ? raw.magpie_label.trim() : ''
-  const at = label.lastIndexOf('\u00B7')
-  const parsedGroup = at >= 0 ? label.slice(at + 1).trim() : ''
-  const rawPrefix = id.includes('/') ? id.split('/', 1)[0].trim() : ''
-  const idGroup = rawPrefix ? rawPrefix[0].toUpperCase() + rawPrefix.slice(1) : ''
-  const routingPrefix = id.startsWith('auto/') || id.startsWith('group/')
-  const group = routingPrefix ? idGroup : (parsedGroup || idGroup)
-  if (!group || name.toLowerCase().startsWith(group.toLowerCase() + '/')) return name
-  return `${group}/${name}`
+  const id = str(raw?.id)?.trim() || ''
+  const label = (str(raw?.display_name) || str(raw?.name) || '').trim()
+  if (!label) return id
+  const ml = (str(raw?.magpie_label) || '').trim()
+  const dot = ml.lastIndexOf('\u00B7')
+  const parsed = dot >= 0 ? ml.slice(dot + 1).trim() : ''
+  const slash = id.indexOf('/')
+  const prefix = slash > 0 ? id.slice(0, slash).trim() : ''
+  const idGroup = prefix ? prefix[0].toUpperCase() + prefix.slice(1) : ''
+  const group = id.startsWith('auto/') || id.startsWith('group/') ? idGroup : (parsed || idGroup)
+  return !group || label.toLowerCase().startsWith(`${group.toLowerCase()}/`) ? label : `${group}/${label}`
 }
 
-function decodeModelEntry(raw) {
-  if (!raw || typeof raw !== 'object') return null
-  const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+function decodeModel(raw) {
+  if (!obj(raw)) return null
+  const id = str(raw.id)?.trim()
   if (!id) return null
-  const contextWindow = numOf(raw.context_window) ?? numOf(raw.context_length) ?? numOf(raw.max_input_tokens)
-  const outputLimit = numOf(raw.max_output_tokens) ?? numOf(raw.max_tokens)
-  const inputModalities = Array.isArray(raw?.modalities?.input)
-    ? raw.modalities.input.map(x => String(x).toLowerCase())
-    : []
-  const declaredImage = inputModalities.length > 0
-  const image = declaredImage ? inputModalities.includes('image') : false
-  const nativeEndpoints = Array.isArray(raw.native_endpoints)
-    ? raw.native_endpoints.filter(e => typeof e === 'string')
-    : []
-  const rawLevels = Array.isArray(raw.supported_reasoning_levels) && raw.supported_reasoning_levels.length > 0
+  const cw = posInt(raw.context_window) ?? posInt(raw.context_length) ?? posInt(raw.max_input_tokens)
+  const out = posInt(raw.max_output_tokens) ?? posInt(raw.max_tokens)
+  const image = Array.isArray(raw.modalities?.input) && raw.modalities.input.some(x => String(x).toLowerCase() === 'image')
+  const eps = Array.isArray(raw.native_endpoints) ? raw.native_endpoints : []
+  const useResponses = !eps.some(e => typeof e === 'string' && e.includes('/chat/completions'))
+    && eps.some(e => typeof e === 'string' && e.includes('/responses'))
+
+  const rawLv = Array.isArray(raw.supported_reasoning_levels) && raw.supported_reasoning_levels.length
     ? raw.supported_reasoning_levels
-    : (Array.isArray(raw.reasoning_levels) ? raw.reasoning_levels : undefined)
-  const efforts = canonicalEfforts(rawLevels)
-  const reasoning = raw.reasoning === true || (efforts !== undefined && efforts.length > 0)
-  const serviceTiers = Array.isArray(raw.service_tiers)
-    ? raw.service_tiers.map(t => (typeof t === 'string' ? t : t?.id)).filter(x => typeof x === 'string' && x)
-    : []
-  return {
+    : (Array.isArray(raw.reasoning_levels) ? raw.reasoning_levels : null)
+  let efforts
+  if (rawLv) {
+    const seen = new Set()
+    for (const v of rawLv) {
+      const lv = str(v && typeof v === 'object' ? (v.effort ?? v.id ?? v.level) : v)?.trim().toLowerCase()
+      if (lv && EFFORT_CHOICES[lv]) seen.add(lv)
+    }
+    if (seen.size) efforts = EFFORTS.filter(e => seen.has(e))
+  }
+  const reasoning = raw.reasoning === true || Boolean(efforts?.length)
+  const reasoningBlock = reasoning && efforts?.length
+    ? {
+        efforts: efforts.map(e => EFFORT_CHOICES[e]),
+        defaultEffort: efforts.includes('medium') ? 'medium' : (efforts.includes('high') ? 'high' : efforts[efforts.length >> 1]),
+      }
+    : undefined
+
+  const displayName = displayNameFor(raw)
+  const info = {
+    provider: PROVIDER_ID,
     id,
-    displayName: displayNameFor(raw),
-    contextWindow,
-    outputLimit,
-    image,
-    nativeEndpoints,
-    reasoning,
-    efforts,
-    serviceTiers,
+    name: displayName,
+    inputModalities: image ? ['text', 'image'] : ['text'],
+    context: { contextWindow: cw ?? DEFAULT_CW },
+    defaultMaxTokens: defaultBudget(cw ?? DEFAULT_CW, out),
+    ...(reasoningBlock ? { reasoning: reasoningBlock } : {}),
   }
+  const fp = `${id}|${displayName}|${image ? 1 : 0}|${cw || 0}|${out || 0}|${efforts ? efforts.join(',') : ''}`
+  return { id, displayName, image, useResponses, reasoning, efforts, reasoningBlock, info, fp }
 }
 
-function reasoningBlockFor(entry) {
-  if (!entry?.reasoning || !entry.efforts || entry.efforts.length === 0) return undefined
-  const choices = effortsFor(entry.efforts)
-  if (choices.length === 0) return undefined
-  const defaultEffort = entry.efforts.includes('medium')
-    ? 'medium'
-    : (entry.efforts.includes('high') ? 'high' : entry.efforts[Math.floor(entry.efforts.length / 2)])
-  return { efforts: choices, defaultEffort }
-}
-
-function planReasoningEffort(requested, entry) {
-  if (typeof requested !== 'string') return undefined
-  const level = requested.trim().toLowerCase()
-  if (!level) return undefined
-  if (!entry?.reasoning) return undefined
-  const normalized = level === 'off' ? 'none' : level
+function planEffort(requested, entry) {
+  if (!entry?.reasoning || typeof requested !== 'string') return undefined
+  const lv = requested.trim().toLowerCase()
+  if (!lv) return undefined
+  const norm = lv === 'off' ? 'none' : lv
   const ladder = entry.efforts
-  if (!ladder || ladder.length === 0) {
-    return normalized === 'none' ? undefined : (STRENGTH_ORDER.includes(normalized) ? normalized : undefined)
-  }
-  if (normalized === 'none') return ladder.includes('none') ? 'none' : undefined
-  if (!STRENGTH_ORDER.includes(normalized)) return undefined
-  if (ladder.includes(normalized)) return normalized
-  const idx = STRENGTH_ORDER.indexOf(normalized)
-  for (let i = idx + 1; i < STRENGTH_ORDER.length; i++) {
-    if (ladder.includes(STRENGTH_ORDER[i])) return STRENGTH_ORDER[i]
-  }
-  for (let i = idx - 1; i >= 0; i--) {
-    if (ladder.includes(STRENGTH_ORDER[i])) return STRENGTH_ORDER[i]
-  }
+  if (!ladder?.length) return norm === 'none' ? undefined : (STRENGTHS.includes(norm) ? norm : undefined)
+  if (norm === 'none') return ladder.includes('none') ? 'none' : undefined
+  const idx = STRENGTHS.indexOf(norm)
+  if (idx < 0) return undefined
+  if (ladder.includes(norm)) return norm
+  for (let i = idx + 1; i < STRENGTHS.length; i++) if (ladder.includes(STRENGTHS[i])) return STRENGTHS[i]
+  for (let i = idx - 1; i >= 0; i--) if (ladder.includes(STRENGTHS[i])) return STRENGTHS[i]
   return undefined
 }
 
-function describeError(err) {
+function errText(err) {
   if (!err) return 'unknown error'
-  const parts = []
   const msg = err instanceof Error ? err.message : String(err)
-  if (msg) parts.push(msg)
-  const code = err?.code || err?.cause?.code
-  if (code && !msg.includes(String(code))) parts.push(`(${code})`)
-  const causeMsg = err?.cause instanceof Error ? err.cause.message : (typeof err?.cause === 'string' ? err.cause : '')
-  if (causeMsg && causeMsg !== msg) parts.push(`cause: ${causeMsg}`)
-  return parts.join(' ')
+  const code = err.code || err.cause?.code
+  const cause = err.cause instanceof Error ? err.cause.message : (str(err.cause) || '')
+  return [msg, code && !msg.includes(String(code)) && `(${code})`, cause && cause !== msg && `cause: ${cause}`]
+    .filter(Boolean).join(' ')
 }
 
 function classifyFailure(message, status, retryAfterMs) {
-  const extra = {
-    ...(status !== undefined ? { status } : {}),
-    ...(retryAfterMs !== undefined ? { providerRetryAfterMs: retryAfterMs } : {}),
-  }
   let code = 'MAGPIE_GENERATION_FAILED'
   if (status === 401 || status === 403) code = 'AUTH'
   else if (status === 429) code = 'RATE_LIMIT'
   else if (status === 408 || status === 504) code = 'TIMEOUT'
-  else if (status !== undefined && status >= 500) code = 'SERVER'
+  else if (status >= 500) code = 'SERVER'
   else if (status !== undefined) code = `HTTP_${status}`
   else if (/context.{0,20}(length|window|limit)|maximum context/i.test(message)) code = 'CONTEXT_WINDOW_EXCEEDED'
   else if (/timed?\s*out|timeout|ETIMEDOUT/i.test(message)) code = 'TIMEOUT'
-  else if (/ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ENETUNREACH|socket|fetch|network|premature|terminated|truncated/i.test(message)) {
-    code = 'TRANSPORT'
-  }
-  return { code, message, ...extra }
+  else if (/ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ENETUNREACH|socket|fetch|network|premature|terminated|truncated/i.test(message)) code = 'TRANSPORT'
+  return { code, message, ...(status !== undefined ? { status } : {}), ...(retryAfterMs !== undefined ? { providerRetryAfterMs: retryAfterMs } : {}) }
 }
 
 function parseRetryAfter(headers) {
   const raw = headers?.['retry-after']
   if (!raw) return undefined
-  const text = String(Array.isArray(raw) ? raw[0] : raw).trim()
-  const sec = Number(text)
+  const t = String(Array.isArray(raw) ? raw[0] : raw).trim()
+  const sec = Number(t)
   if (Number.isFinite(sec) && sec > 0) return sec * 1000
-  const parsed = Date.parse(text) - Date.now()
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+  const ms = Date.parse(t) - Date.now()
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
-function isLoopbackHost(hostname) {
-  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1'
-}
-
-/**
- * Direct `node:http` / `node:https` request that completely bypasses `HTTP_PROXY` / `HTTPS_PROXY`
- * and Node/undici's hidden 10-second `UND_ERR_CONNECT_TIMEOUT`, forces IPv4 on loopback
- * (`127.0.0.1`), enables TCP keep-alive + noDelay, and reports real socket error codes.
- */
-function openDirectHttp({ url, method, headers, body, signal, connectTimeoutMs = 25_000, responseTimeoutMs = 300_000 }) {
+function openOnce({ parsed, method, headers, bodyBuf, signal, connectMs, responseMs, fresh }) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
-      return
-    }
-    let parsed
-    try {
-      parsed = new URL(url)
-    } catch (err) {
-      reject(err)
-      return
-    }
+    if (signal?.aborted) return reject(abortErr(signal))
     const isHttps = parsed.protocol === 'https:'
-    const mod = isHttps ? https : http
-    const loopback = isLoopbackHost(parsed.hostname)
-    const hostname = parsed.hostname === 'localhost' ? '127.0.0.1' : parsed.hostname
-    const bodyBuf = body !== undefined ? Buffer.from(body, 'utf8') : undefined
-    const reqHeaders = {
-      ...headers,
-      ...(bodyBuf !== undefined ? { 'Content-Length': String(bodyBuf.byteLength) } : {}),
-    }
+    const rawHost = parsed.hostname
+    const hostname = rawHost === 'localhost' ? '127.0.0.1' : (rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost)
+    const port = parsed.port ? Number(parsed.port) : (isHttps ? 443 : 80)
+    const reqHeaders = bodyBuf ? { ...headers, 'Content-Length': String(bodyBuf.byteLength) } : headers
 
-    let settled = false
-    let connectTimer = null
-    let responseTimer = null
-    let req = null
-
-    const cleanup = () => {
-      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null }
-      if (responseTimer) { clearTimeout(responseTimer); responseTimer = null }
+    let done = false, cTimer = null, rTimer = null
+    const clear = () => {
+      if (cTimer) { clearTimeout(cTimer); cTimer = null }
+      if (rTimer) { clearTimeout(rTimer); rTimer = null }
       signal?.removeEventListener?.('abort', onAbort)
     }
-    const fail = (err) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      try { req?.destroy() } catch {}
+    const fail = err => {
+      if (done) return
+      done = true
+      clear()
+      try { req.destroy() } catch {}
       reject(err)
     }
-    const onAbort = () => {
-      fail(signal?.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
-    }
+    const onAbort = () => fail(abortErr(signal))
     signal?.addEventListener?.('abort', onAbort, { once: true })
 
-    req = mod.request(
+    const req = (isHttps ? https : http).request(
       {
         protocol: parsed.protocol,
         hostname,
-        port: parsed.port ? Number(parsed.port) : (isHttps ? 443 : 80),
-        path: `${parsed.pathname}${parsed.search}`,
+        port,
+        path: parsed.pathname + parsed.search,
         method,
         headers: reqHeaders,
-        agent: false, // Dedicated direct connection: never proxied, never stuck in stale pool
-        ...(loopback ? { family: 4 } : {}),
+        agent: fresh ? false : (isHttps ? httpsAgent : httpAgent),
+        ...(hostname === '127.0.0.1' ? { family: 4 } : {}),
       },
       res => {
-        if (settled) return
-        settled = true
-        cleanup()
+        if (done) return
+        done = true
+        clear()
         resolve({ req, res })
       },
     )
 
-    if (connectTimeoutMs > 0) {
-      connectTimer = setTimeout(() => {
-        fail(Object.assign(
-          new Error(`Connect timeout (${connectTimeoutMs}ms) to ${hostname}:${parsed.port || (isHttps ? 443 : 80)}`),
-          { code: 'ETIMEDOUT' },
-        ))
-      }, connectTimeoutMs)
+    if (connectMs > 0) {
+      cTimer = setTimeout(() => fail(Object.assign(new Error(`Connect timeout (${connectMs}ms) to ${hostname}:${port}`), { code: 'ETIMEDOUT' })), connectMs)
+      cTimer.unref?.()
     }
-    if (responseTimeoutMs > 0) {
-      responseTimer = setTimeout(() => {
-        fail(Object.assign(
-          new Error(`First-event timeout (${Math.round(responseTimeoutMs / 1000)}s) waiting for Magpie gateway`),
-          { code: 'ETIMEDOUT' },
-        ))
-      }, responseTimeoutMs)
+    if (responseMs > 0) {
+      rTimer = setTimeout(() => fail(Object.assign(new Error(`First-event timeout (${Math.round(responseMs / 1000)}s) waiting for Magpie gateway`), { code: 'ETIMEDOUT' })), responseMs)
+      rTimer.unref?.()
     }
 
-    req.on('socket', socket => {
-      try {
-        socket.setNoDelay(true)
-        socket.setKeepAlive(true, 15_000)
-      } catch {}
-      socket.once('connect', () => {
-        if (connectTimer) { clearTimeout(connectTimer); connectTimer = null }
-      })
+    req.on('socket', sock => {
+      if (!sock._magpieTuned) {
+        sock._magpieTuned = true
+        try { sock.setNoDelay(true); sock.setKeepAlive(true, 15_000) } catch {}
+      }
+      if (!sock.connecting) { if (cTimer) { clearTimeout(cTimer); cTimer = null } }
+      else sock.once('connect', () => { if (cTimer) { clearTimeout(cTimer); cTimer = null } })
     })
-    req.on('error', err => fail(err))
-    if (bodyBuf !== undefined) req.write(bodyBuf)
-    req.end()
+    req.on('error', err => { err._reused = Boolean(req.reusedSocket); fail(err) })
+    req.end(bodyBuf)
   })
 }
 
-async function readAllText(res, maxBytes = 4 * 1024 * 1024) {
+async function openDirectHttp({ parsed, url, method, headers, body, signal, connectMs = 25_000, responseMs = 300_000 }) {
+  const target = parsed ?? new URL(url)
+  const bodyBuf = body !== undefined ? Buffer.from(body, 'utf8') : undefined
+  try {
+    return await openOnce({ parsed: target, method, headers, bodyBuf, signal, connectMs, responseMs, fresh: false })
+  } catch (err) {
+    const stale = Boolean(err?._reused) || (method === 'GET' && (STALE_SOCK.has(err?.code) || /socket hang up/i.test(err?.message || '')))
+    if (!signal?.aborted && stale) {
+      return await openOnce({ parsed: target, method, headers, bodyBuf, signal, connectMs, responseMs, fresh: true })
+    }
+    throw err
+  }
+}
+
+async function readText(res, maxBytes = 4 * 1024 * 1024) {
   const chunks = []
   let total = 0
-  for await (const chunk of res) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.byteLength
-    if (total <= maxBytes) chunks.push(buf)
+  for await (const c of res) {
+    const b = Buffer.isBuffer(c) ? c : Buffer.from(c)
+    total += b.byteLength
+    if (total <= maxBytes) chunks.push(b)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return chunks.length === 1 ? chunks[0].toString('utf8') : Buffer.concat(chunks).toString('utf8')
 }
 
-function findEventEnd(buf) {
-  for (let i = 0; i < buf.length; i++) {
-    const ch = buf.charCodeAt(i)
-    if (ch === 10) {
+function nextSseBoundary(buf, from, hasCR) {
+  if (!hasCR) {
+    const nn = buf.indexOf('\n\n', from)
+    return nn < 0 ? null : { at: nn, len: 2 }
+  }
+  for (let i = from; i < buf.length; i++) {
+    const c = buf.charCodeAt(i)
+    if (c === 10) {
       if (buf.charCodeAt(i + 1) === 10) return { at: i, len: 2 }
       if (buf.charCodeAt(i + 1) === 13 && buf.charCodeAt(i + 2) === 10) return { at: i, len: 3 }
-    } else if (ch === 13) {
-      if (buf.charCodeAt(i + 1) === 10 && buf.charCodeAt(i + 2) === 13 && buf.charCodeAt(i + 3) === 10) {
-        return { at: i, len: 4 }
-      }
+    } else if (c === 13) {
+      if (buf.charCodeAt(i + 1) === 10 && buf.charCodeAt(i + 2) === 13 && buf.charCodeAt(i + 3) === 10) return { at: i, len: 4 }
       if (buf.charCodeAt(i + 1) === 13) return { at: i, len: 2 }
-      if (i === buf.length - 1) return undefined
+      if (i === buf.length - 1) return null
     }
   }
-  return undefined
+  return null
 }
 
-async function* readNodeSse(res, idleMs, signal) {
-  const decoder = new TextDecoder('utf-8')
-  let buf = ''
-  let first = true
-  const iterator = res[Symbol.asyncIterator]()
-  const onAbort = () => {
-    try { res.destroy() } catch {}
+function parseSseFrame(frame) {
+  let event = '', data = '', ls = 0
+  while (ls <= frame.length) {
+    let le = frame.indexOf('\n', ls)
+    if (le < 0) le = frame.length
+    let line = frame.slice(ls, le)
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    ls = le + 1
+    if (line.startsWith('data:')) {
+      const v = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5)
+      data = data ? `${data}\n${v}` : v
+    } else if (line.startsWith('event:')) {
+      event = line.slice(6).trim()
+    }
+  }
+  const trimmed = data.trim()
+  return trimmed ? { event, data: trimmed } : null
+}
+
+async function* readSse(res, idleMs, signal) {
+  const dec = new TextDecoder('utf-8')
+  const sock = res.socket
+  let buf = '', first = true, idleErr = null
+  const onAbort = () => { try { res.destroy() } catch {} }
+  const onIdle = () => {
+    idleErr = Object.assign(new Error(`Magpie stream idle timeout (${Math.round(idleMs / 1000)}s)`), { code: 'ETIMEDOUT' })
+    try { res.destroy(idleErr) } catch {}
   }
   signal?.addEventListener?.('abort', onAbort, { once: true })
+  if (idleMs > 0 && sock) {
+    sock.on('timeout', onIdle)
+    sock.setTimeout(idleMs)
+  }
 
   try {
-    for (;;) {
-      let timer
-      const next = await new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-          reject(signal.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
-          return
-        }
-        if (idleMs > 0) {
-          timer = setTimeout(() => {
-            try { res.destroy() } catch {}
-            reject(Object.assign(new Error(`Magpie stream idle timeout (${Math.round(idleMs / 1000)}s)`), { code: 'ETIMEDOUT' }))
-          }, idleMs)
-        }
-        iterator.next().then(
-          r => { clearTimeout(timer); resolve(r) },
-          e => { clearTimeout(timer); reject(e) },
-        )
-      })
-      if (next.done) break
-      if (!next.value) continue
-      buf += decoder.decode(next.value, { stream: true })
+    for await (const chunk of res) {
+      if (signal?.aborted) throw abortErr(signal)
+      if (!chunk?.length) continue
+      buf += dec.decode(chunk, { stream: true })
       if (first) {
         first = false
         if (buf.charCodeAt(0) === 0xfeff) buf = buf.slice(1)
       }
-      let end = findEventEnd(buf)
-      while (end !== undefined) {
-        const raw = buf.slice(0, end.at)
-        buf = buf.slice(end.at + end.len)
-        let eventName = ''
-        const dataLines = []
-        for (const line of raw.split(/\r\n|\n|\r/)) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim()
-          } else if (line.startsWith('data:')) {
-            const v = line.slice(5)
-            dataLines.push(v.startsWith(' ') ? v.slice(1) : v)
-          }
-        }
-        const data = dataLines.join('\n').trim()
-        if (data !== '') yield { event: eventName, data }
-        end = findEventEnd(buf)
+      let pos = 0, end
+      const hasCR = buf.includes('\r')
+      while ((end = nextSseBoundary(buf, pos, hasCR)) !== null) {
+        const parsed = parseSseFrame(buf.slice(pos, end.at))
+        pos = end.at + end.len
+        if (parsed) yield parsed
       }
+      if (pos > 0) buf = buf.slice(pos)
     }
+    if (idleErr) throw idleErr
+    const tail = buf + dec.decode()
+    if (tail.trim()) {
+      const parsed = parseSseFrame(tail)
+      if (parsed) yield parsed
+    }
+  } catch (err) {
+    throw idleErr || err
   } finally {
+    if (idleMs > 0 && sock) {
+      sock.removeListener('timeout', onIdle)
+      if (res.socket === sock) try { sock.setTimeout(0) } catch {}
+    }
     signal?.removeEventListener?.('abort', onAbort)
-    try { await iterator.return?.() } catch {}
   }
 }
 
-function offloadedImagePlaceholder(block) {
-  const name = block?.attachment?.name || block?.attachment?.attachmentId || 'image'
-  return `[Image ${name} offloaded]`
-}
+const imgPlaceholder = b => `[Image ${b?.attachment?.name || b?.attachment?.attachmentId || 'image'} offloaded]`
+const imgTarget = img => ({
+  width: Math.min(2048, posInt(img?.width) ?? 2048),
+  height: Math.min(2048, posInt(img?.height) ?? 2048),
+  maxBytes: MAX_IMG_BYTES,
+  maxImageBytes: MAX_IMG_BYTES,
+  imageTargetBytes: 1536 * 1024,
+})
 
-function requestImageTargetFor(image) {
-  const maxBytes = 4 * 1024 * 1024
-  return {
-    width: Math.min(2048, numOf(image?.width) ?? 2048),
-    height: Math.min(2048, numOf(image?.height) ?? 2048),
-    maxBytes,
-    maxImageBytes: maxBytes,
-    imageTargetBytes: 1536 * 1024,
-  }
-}
-
-async function resolveImageDataUrl(block, attachments, signal) {
-  if (!block || block.offloaded) return null
-  if (typeof block.data === 'string' && block.data) {
-    const mime = textOf(block.mediaType) || textOf(block.mimeType) || 'image/png'
-    return `data:${mime};base64,${block.data}`
-  }
-  const ref = block.attachment
+async function resolveImageUrl(b, attachments, signal) {
+  if (!b || b.offloaded) return null
+  if (typeof b.data === 'string' && b.data) return `data:${str(b.mediaType) || str(b.mimeType) || 'image/png'};base64,${b.data}`
+  const ref = b.attachment
   if (!ref || !attachments) return null
   try {
-    if (typeof attachments.readImageRequest === 'function') {
-      const got = await attachments.readImageRequest(ref, requestImageTargetFor(ref), signal)
-      if (got?.data) {
-        const mime = got.mediaType || ref.mediaType || 'image/png'
-        return `data:${mime};base64,${Buffer.from(got.data).toString('base64')}`
-      }
-    } else if (typeof attachments.readImage === 'function') {
-      const got = await attachments.readImage(ref, signal)
-      if (got?.data) {
-        const mime = got.ref?.mediaType || ref.mediaType || 'image/png'
-        return `data:${mime};base64,${Buffer.from(got.data).toString('base64')}`
-      }
-    }
+    const got = typeof attachments.readImageRequest === 'function'
+      ? await attachments.readImageRequest(ref, imgTarget(ref), signal)
+      : (typeof attachments.readImage === 'function' ? await attachments.readImage(ref, signal) : null)
+    if (got?.data) return `data:${got.mediaType || got.ref?.mediaType || ref.mediaType || 'image/png'};base64,${Buffer.from(got.data).toString('base64')}`
   } catch {}
   return null
 }
 
-async function normalizeChatMessages(options, attachments, supportsImage) {
-  const opts = asRecord(options) ?? {}
+async function resolveParts(blocks, supportsImage, attachments, signal, isResp) {
+  const txtType = isResp ? 'input_text' : 'text'
   const out = []
-  const topSystem = textOf(opts.system)
-  if (topSystem) out.push({ role: 'system', content: topSystem })
-
-  for (const raw of asArray(opts.messages) ?? []) {
-    const m = asRecord(raw)
-    if (!m) continue
-    const role = textOf(m.role) ?? 'user'
-    const parts = []
-    const toolCalls = []
-
-    if (typeof m.content === 'string') {
-      if (m.content !== '') parts.push({ type: 'text', text: m.content })
-    } else if (Array.isArray(m.content)) {
-      for (const item of m.content) {
-        if (typeof item === 'string') {
-          if (item !== '') parts.push({ type: 'text', text: item })
-          continue
-        }
-        const b = asRecord(item)
-        if (!b) continue
-        const t = textOf(b.type) ?? ''
-        if (t === 'text' && typeof b.text === 'string') {
-          parts.push({ type: 'text', text: b.text })
-        } else if (t === 'image') {
-          if (b.offloaded || !supportsImage) {
-            parts.push({ type: 'text', text: offloadedImagePlaceholder(b) })
-          } else {
-            const url = await resolveImageDataUrl(b, attachments, opts.signal)
-            if (url) parts.push({ type: 'image_url', image_url: { url } })
-            else parts.push({ type: 'text', text: offloadedImagePlaceholder(b) })
-          }
-        } else if (t === 'tool-call' || t === 'tool_use' || t === 'function_call') {
-          const rawArgs = b.arguments ?? b.input ?? ''
-          const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs)
-          toolCalls.push({
-            id: textOf(b.id) ?? '',
-            name: textOf(b.name) ?? '',
-            arguments: argsStr,
-          })
-        } else if (t === 'reasoning' || t === 'thinking') {
-          // Do not inject prior thinking as assistant plain text unless needed
-        } else if (typeof b.text === 'string') {
-          parts.push({ type: 'text', text: b.text })
-        }
+  const pending = []
+  for (const item of blocks) {
+    if (typeof item === 'string') { if (item) out.push({ type: txtType, text: item }); continue }
+    const b = obj(item)
+    if (!b) continue
+    const t = str(b.type) || ''
+    if (t === 'text' && typeof b.text === 'string') out.push({ type: txtType, text: b.text })
+    else if (t === 'image') {
+      if (b.offloaded || !supportsImage) out.push({ type: txtType, text: imgPlaceholder(b) })
+      else {
+        const slot = out.length
+        out.push(null)
+        pending.push(resolveImageUrl(b, attachments, signal).then(url => {
+          out[slot] = url
+            ? (isResp ? { type: 'input_image', image_url: url } : { type: 'image_url', image_url: { url } })
+            : { type: txtType, text: imgPlaceholder(b) }
+        }))
       }
-    }
-
-    const joinedText = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
-    const hasImages = parts.some(p => p.type === 'image_url')
-
-    if (role === 'system' || role === 'developer') {
-      if (joinedText !== '') out.push({ role: 'system', content: joinedText })
-    } else if (role === 'assistant') {
-      out.push({
-        role: 'assistant',
-        content: joinedText === '' ? null : joinedText,
-        ...(toolCalls.length === 0
-          ? {}
-          : {
-              tool_calls: toolCalls.map((c, idx) => ({
-                id: c.id || `call_${idx}`,
-                type: 'function',
-                function: { name: c.name, arguments: c.arguments },
-              })),
-            }),
-      })
-    } else if (role === 'tool') {
-      out.push({
-        role: 'tool',
-        tool_call_id: textOf(m.toolCallId) ?? '',
-        content: hasImages ? parts : joinedText,
-      })
-    } else {
-      out.push({ role: 'user', content: hasImages ? parts : joinedText })
+    } else if (!SKIP_TEXT_TYPES.has(t) && typeof b.text === 'string') {
+      out.push({ type: txtType, text: b.text })
     }
   }
+  if (pending.length) await Promise.all(pending)
   return out
 }
 
-async function buildChatCompletionsBody(modelId, options, entry, attachments) {
-  const opts = asRecord(options) ?? {}
-  const body = {
-    model: modelId,
-    messages: await normalizeChatMessages(opts, attachments, entry?.image === true),
-    stream: true,
-    stream_options: { include_usage: true },
+async function buildBody(modelId, options, entry, attachments, useResp) {
+  const opts = obj(options) ?? {}
+  const supportsImage = entry?.image === true
+  const out = []
+  const instructions = []
+  if (str(opts.system)) (useResp ? instructions.push(opts.system) : out.push({ role: 'system', content: opts.system }))
+
+  for (const raw of Array.isArray(opts.messages) ? opts.messages : []) {
+    const m = obj(raw)
+    if (!m) continue
+    const role = str(m.role) || 'user'
+    const blocks = Array.isArray(m.content) ? m.content : (typeof m.content === 'string' && m.content !== '' ? [{ type: 'text', text: m.content }] : [])
+
+    if (role === 'system' || role === 'developer') {
+      const txt = joinText(blocks)
+      if (txt) (useResp ? instructions.push(txt) : out.push({ role: 'system', content: txt }))
+      continue
+    }
+    if (role === 'assistant') {
+      const texts = [], calls = []
+      for (const item of blocks) {
+        if (typeof item === 'string') { if (item) texts.push(item); continue }
+        const b = obj(item)
+        if (!b) continue
+        const t = str(b.type) || ''
+        if (t === 'text' && typeof b.text === 'string') texts.push(b.text)
+        else if (t === 'tool-call' || t === 'tool_use' || t === 'function_call') {
+          const a = b.arguments ?? b.input ?? ''
+          calls.push({ id: str(b.id) || `call_${calls.length}`, name: str(b.name) || '', args: typeof a === 'string' ? a : JSON.stringify(a) })
+        } else if (t !== 'reasoning' && t !== 'thinking' && typeof b.text === 'string') texts.push(b.text)
+      }
+      if (useResp) {
+        const textParts = texts.filter(Boolean).map(text => ({ type: 'output_text', text }))
+        if (textParts.length) out.push({ role: 'assistant', content: textParts })
+        for (const c of calls) out.push({ type: 'function_call', call_id: c.id, name: c.name, arguments: c.args })
+      } else {
+        const joined = texts.join('\n')
+        out.push({
+          role: 'assistant',
+          content: joined === '' ? null : joined,
+          ...(calls.length ? { tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } })) } : {}),
+        })
+      }
+      continue
+    }
+    if (role === 'tool' && useResp) {
+      out.push({ type: 'function_call_output', call_id: str(m.toolCallId) || '', output: joinText(blocks) })
+      continue
+    }
+    const parts = await resolveParts(blocks, supportsImage, attachments, opts.signal, useResp)
+    if (useResp) {
+      out.push({ role: 'user', content: parts })
+    } else {
+      const content = parts.some(p => p.type === 'image_url') ? parts : parts.map(p => p.text).join('\n')
+      out.push(role === 'tool' ? { role: 'tool', tool_call_id: str(m.toolCallId) || '', content } : { role: 'user', content })
+    }
   }
-  const tools = (asArray(opts.tools) ?? [])
-    .map(asRecord)
-    .filter(t => t && typeof t.name === 'string' && t.name !== '')
-    .map(t => ({
-      type: 'function',
-      function: {
-        name: t.name,
-        description: textOf(t.description) ?? '',
-        parameters: asRecord(t.parameters) ?? { type: 'object', properties: {} },
-      },
-    }))
-  if (tools.length > 0) {
-    body.tools = tools
-    body.tool_choice = 'auto'
+
+  const tools = []
+  if (Array.isArray(opts.tools)) {
+    for (const raw of opts.tools) {
+      const t = obj(raw)
+      if (!t || !str(t.name)) continue
+      const def = { name: t.name, description: str(t.description) || '', parameters: obj(t.parameters) ?? { type: 'object', properties: {} } }
+      tools.push(useResp ? { type: 'function', ...def } : { type: 'function', function: def })
+    }
   }
+  const effort = planEffort(opts.reasoningEffort ?? obj(opts.reasoning)?.effort, entry)
+  const maxOut = posInt(opts.maxTokens)
+
+  if (useResp) {
+    const body = { model: modelId, input: out, stream: true, store: false }
+    if (instructions.length) body.instructions = instructions.join('\n\n')
+    if (tools.length) body.tools = tools
+    if (typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)) body.temperature = opts.temperature
+    if (maxOut) body.max_output_tokens = maxOut
+    if (effort) body.reasoning = { effort, summary: 'auto' }
+    return body
+  }
+  const body = { model: modelId, messages: out, stream: true, stream_options: { include_usage: true } }
+  if (tools.length) { body.tools = tools; body.tool_choice = 'auto' }
   if (typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)) body.temperature = opts.temperature
   if (typeof opts.topP === 'number' && Number.isFinite(opts.topP)) body.top_p = opts.topP
-  if (numOf(opts.maxTokens) !== undefined) body.max_completion_tokens = numOf(opts.maxTokens)
-  const stops = (asArray(opts.stop) ?? []).filter(s => typeof s === 'string' && s !== '')
-  if (stops.length > 0) body.stop = stops
-  const effort = planReasoningEffort(opts.reasoningEffort ?? asRecord(opts.reasoning)?.effort, entry)
+  if (maxOut) body.max_completion_tokens = maxOut
+  const stops = Array.isArray(opts.stop) ? opts.stop.filter(s => typeof s === 'string' && s) : []
+  if (stops.length) body.stop = stops
   if (effort) body.reasoning_effort = effort
   return body
 }
 
-async function buildResponsesBody(modelId, options, entry, attachments) {
-  const opts = asRecord(options) ?? {}
-  const instructionsParts = []
-  if (textOf(opts.system)) instructionsParts.push(opts.system)
-  const input = []
-
-  for (const raw of asArray(opts.messages) ?? []) {
-    const m = asRecord(raw)
-    if (!m) continue
-    const role = textOf(m.role) ?? 'user'
-    const blocks = Array.isArray(m.content)
-      ? m.content
-      : (typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : [])
-
-    if (role === 'system' || role === 'developer') {
-      const txt = blocks.map(b => (typeof b === 'string' ? b : textOf(b?.text) ?? '')).filter(Boolean).join('\n')
-      if (txt) instructionsParts.push(txt)
-      continue
-    }
-    if (role === 'tool') {
-      const txt = blocks.map(b => (typeof b === 'string' ? b : textOf(b?.text) ?? '')).filter(Boolean).join('\n')
-      input.push({
-        type: 'function_call_output',
-        call_id: textOf(m.toolCallId) ?? '',
-        output: txt,
-      })
-      continue
-    }
-    if (role === 'assistant') {
-      const textParts = []
-      const calls = []
-      for (const item of blocks) {
-        const b = asRecord(item)
-        if (!b) continue
-        const t = textOf(b.type) ?? ''
-        if (t === 'text' && typeof b.text === 'string' && b.text !== '') {
-          textParts.push({ type: 'output_text', text: b.text })
-        } else if (t === 'tool-call' || t === 'tool_use' || t === 'function_call') {
-          const rawArgs = b.arguments ?? b.input ?? ''
-          calls.push({
-            type: 'function_call',
-            call_id: textOf(b.id) || `call_${calls.length}`,
-            name: textOf(b.name) ?? '',
-            arguments: typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs),
-          })
-        }
-      }
-      if (textParts.length > 0) input.push({ role: 'assistant', content: textParts })
-      for (const c of calls) input.push(c)
-      continue
-    }
-
-    const userContent = []
-    for (const item of blocks) {
-      if (typeof item === 'string') {
-        if (item) userContent.push({ type: 'input_text', text: item })
-        continue
-      }
-      const b = asRecord(item)
-      if (!b) continue
-      const t = textOf(b.type) ?? ''
-      if (t === 'text' && typeof b.text === 'string') {
-        userContent.push({ type: 'input_text', text: b.text })
-      } else if (t === 'image') {
-        if (b.offloaded || entry?.image !== true) {
-          userContent.push({ type: 'input_text', text: offloadedImagePlaceholder(b) })
-        } else {
-          const url = await resolveImageDataUrl(b, attachments, opts.signal)
-          if (url) userContent.push({ type: 'input_image', image_url: url })
-          else userContent.push({ type: 'input_text', text: offloadedImagePlaceholder(b) })
-        }
-      } else if (typeof b.text === 'string') {
-        userContent.push({ type: 'input_text', text: b.text })
-      }
-    }
-    input.push({ role: 'user', content: userContent })
+function extractUsage(u, isResp) {
+  if (!obj(u)) return undefined
+  const inp = isResp ? (posInt(u.input_tokens) ?? 0) : (posInt(u.prompt_tokens) ?? posInt(u.input_tokens))
+  const out = isResp ? (posInt(u.output_tokens) ?? 0) : (posInt(u.completion_tokens) ?? posInt(u.output_tokens))
+  if (!isResp && inp === undefined && out === undefined) return undefined
+  const cached = posInt((isResp ? u.input_tokens_details : u.prompt_tokens_details)?.cached_tokens)
+  const reason = posInt((isResp ? u.output_tokens_details : u.completion_tokens_details)?.reasoning_tokens)
+  return {
+    inputTokens: inp === undefined ? 0 : (cached === undefined ? inp : Math.max(0, inp - cached)),
+    outputTokens: out ?? 0,
+    ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
+    ...(reason !== undefined ? { reasoningTokens: reason } : {}),
   }
-
-  const body = {
-    model: modelId,
-    input,
-    stream: true,
-    store: false,
-  }
-  if (instructionsParts.length > 0) body.instructions = instructionsParts.join('\n\n')
-  const tools = (asArray(opts.tools) ?? [])
-    .map(asRecord)
-    .filter(t => t && typeof t.name === 'string' && t.name !== '')
-    .map(t => ({
-      type: 'function',
-      name: t.name,
-      description: textOf(t.description) ?? '',
-      parameters: asRecord(t.parameters) ?? { type: 'object', properties: {} },
-    }))
-  if (tools.length > 0) body.tools = tools
-  if (typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)) body.temperature = opts.temperature
-  if (numOf(opts.maxTokens) !== undefined) body.max_output_tokens = numOf(opts.maxTokens)
-  const effort = planReasoningEffort(opts.reasoningEffort ?? asRecord(opts.reasoning)?.effort, entry)
-  if (effort) body.reasoning = { effort, summary: 'auto' }
-  return body
 }
 
 class BlockWriter {
   nextIndex = 0
   open = new Map()
-  order = []
   pending = []
   usage = undefined
   finish = undefined
 
   drain() {
-    if (this.pending.length === 0) return []
-    const out = this.pending.slice()
-    this.pending.length = 0
+    if (!this.pending.length) return EMPTY
+    const out = this.pending
+    this.pending = []
     return out
   }
 
   begin(key, kind) {
     const cur = this.open.get(key)
-    if (cur) {
-      if (cur.kind === kind) return cur
-      this.close(key)
-    }
+    if (cur) { if (cur.kind === kind) return cur; this.close(key) }
     const index = this.nextIndex++
-    const b = kind === 'tool-call'
-      ? { kind, index, id: '', name: '', args: '', announced: false }
-      : { kind, index, text: '' }
+    const b = kind === 'tool-call' ? { kind, index, id: '', name: '', args: '', sent: false, named: false } : { kind, index, text: '' }
     this.open.set(key, b)
-    this.order.push(key)
     this.pending.push({ type: 'block-start', index, blockType: kind })
     return b
   }
 
-  text(delta) {
-    if (!delta) return
-    const b = this.begin('text', 'text')
-    b.text += delta
-    this.pending.push({ type: 'text-delta', index: b.index, text: delta })
-  }
+  text(d) { if (!d) return; const b = this.begin('text', 'text'); b.text += d; this.pending.push({ type: 'text-delta', index: b.index, text: d }) }
+  reasoning(d) { if (!d) return; const b = this.begin('reasoning', 'reasoning'); b.text += d; this.pending.push({ type: 'reasoning-delta', index: b.index, text: d }) }
 
-  reasoning(delta) {
-    if (!delta) return
-    const b = this.begin('reasoning', 'reasoning')
-    b.text += delta
-    this.pending.push({ type: 'reasoning-delta', index: b.index, text: delta })
-  }
-
-  tool(key, delta) {
+  tool(key, d) {
     const b = this.begin(key, 'tool-call')
-    const args = delta.argumentsDelta ?? ''
-    if (delta.id) b.id = delta.id
-    if (delta.name) b.name = delta.name
+    const args = d.argumentsDelta ?? ''
+    if (d.id) b.id = d.id
+    if (d.name) b.name = d.name
     b.args += args
-    if (!b.announced) {
-      if (!b.id) b.id = `call_${b.index}`
-      this.pending.push({
-        type: 'tool-call-delta',
-        index: b.index,
-        id: b.id,
-        ...(b.name ? { name: b.name } : {}),
-        argumentsDelta: args,
-      })
-      b.announced = true
-    } else if (args !== '') {
+    const emitName = Boolean(b.name) && !b.named
+    if (!b.sent || emitName) {
+      b.id ||= `call_${b.index}`
+      b.sent = true
+      if (emitName) b.named = true
+      this.pending.push({ type: 'tool-call-delta', index: b.index, id: b.id, ...(emitName ? { name: b.name } : {}), argumentsDelta: args })
+    } else if (args) {
       this.pending.push({ type: 'tool-call-delta', index: b.index, id: b.id, argumentsDelta: args })
     }
   }
@@ -734,525 +544,302 @@ class BlockWriter {
     const b = this.open.get(key)
     if (!b) return
     this.open.delete(key)
-    const at = this.order.indexOf(key)
-    if (at !== -1) this.order.splice(at, 1)
-    const block = b.kind === 'tool-call'
-      ? { type: 'tool-call', id: b.id || `call_${b.index}`, name: b.name, arguments: b.args }
-      : { type: b.kind, text: b.text }
-    this.pending.push({ type: 'block-end', index: b.index, block })
+    this.pending.push({
+      type: 'block-end',
+      index: b.index,
+      block: b.kind === 'tool-call' ? { type: 'tool-call', id: b.id || `call_${b.index}`, name: b.name, arguments: b.args } : { type: b.kind, text: b.text },
+    })
   }
 
   finalize() {
-    for (const key of this.order.slice()) this.close(key)
+    for (const k of [...this.open.keys()]) this.close(k)
     if (this.usage) this.pending.push({ type: 'usage', usage: this.usage })
     this.pending.push({ type: 'finish', reason: this.finish ?? { kind: 'stop' } })
     return this.drain()
   }
 }
 
-function stateFilePath() {
-  const dshHome = process.env.DSH_HOME || join(homedir() || tmpdir(), '.dsh')
-  return join(dshHome, 'storages', 'dsh-magpie-bridge', 'default-sync.json')
-}
-
-async function readSyncState() {
-  try {
-    const raw = await readFile(stateFilePath(), 'utf8')
-    const parsed = JSON.parse(raw)
-    return asRecord(parsed) ?? {}
-  } catch {
-    return {}
-  }
-}
-
-async function writeSyncState(next) {
-  try {
-    const file = stateFilePath()
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, JSON.stringify(next), 'utf8')
-  } catch {}
-}
+const syncPath = () => join(process.env.DSH_HOME || join(homedir() || tmpdir(), '.dsh'), 'storages', 'dsh-magpie-bridge', 'default-sync.json')
+const tryUrl = u => { try { return new URL(u) } catch { return null } }
 
 class MagpieBridgeAdapter extends LlmAdapter {
   constructor(ctx, cfg) {
     super()
     this.ctx = ctx
     this.cfg = cfg
+    this.base = String(cfg.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
+    this.urls = { models: tryUrl(`${this.base}/models`), chat: tryUrl(`${this.base}/chat/completions`), resp: tryUrl(`${this.base}/responses`) }
+    this.jsonHeaders = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': DSH_UA,
+      'X-Magpie-Client': 'dsh-go',
+      ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+    }
+    this.sseHeaders = { ...this.jsonHeaders, Accept: 'text/event-stream, application/json' }
     this.entries = new Map()
-    this.orderedIds = []
+    this.modelInfos = []
     this.lastSyncAt = 0
     this.lastError = ''
-    this.lastFingerprint = ''
+    this.lastFp = ''
     this.refreshing = null
     this.listeners = new Set()
     this.attachments = undefined
     this.defaultModelService = undefined
-    this.syncStateLoaded = false
-    this.syncState = {}
+    this.syncState = null
   }
 
-  get providers() {
-    return [PROVIDER_ID]
-  }
+  get providers() { return [PROVIDER_ID] }
+  providerInfo(provider) { return { id: provider, name: this.cfg.displayName || 'Magpie' } }
+  providerRetryPolicy() { return { mode: 'normal', maxRetries: 6, backoff: { initialDelayMs: 1000, maxDelayMs: 30_000, jitterRatio: 0.2 } } }
+  imageRequestPricing() { return undefined }
+  imageRequestTarget(_p, _m, image) { return imgTarget(image) }
+  subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  notify() { const s = this.snapshot(); for (const fn of this.listeners) try { fn(s) } catch {} }
 
-  providerInfo(provider) {
-    return { id: provider, name: this.cfg.displayName || 'Magpie' }
-  }
-
-  providerRetryPolicy() {
-    return {
-      mode: 'normal',
-      maxRetries: 6,
-      backoff: { initialDelayMs: 1000, maxDelayMs: 30_000, jitterRatio: 0.2 },
-    }
-  }
-
-  imageRequestPricing() {
-    return undefined
-  }
-
-  imageRequestTarget(_provider, _model, image) {
-    return requestImageTargetFor(image)
-  }
-
-  baseUrl() {
-    return String(this.cfg.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
-  }
-
-  headers() {
-    const h = {
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-      'User-Agent': DSH_USER_AGENT,
-      'X-Magpie-Client': 'dsh-go',
-    }
-    if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`
-    return h
-  }
-
-  subscribe(fn) {
-    this.listeners.add(fn)
-    return () => this.listeners.delete(fn)
-  }
-
-  notify() {
-    const snap = this.snapshot()
-    for (const fn of this.listeners) {
-      try { fn(snap) } catch {}
-    }
-  }
-
-  preferredMagpieDefaultId() {
-    // 1. Live caller-key `default` alias from Magpie Mobile (auto-updates without re-exporting!)
+  preferredDefaultId() {
     if (this.entries.has('default')) return 'default'
-    // 2. Configured defaultModel baked when exporting the plugin from Magpie Mobile
-    const configured = String(this.cfg.defaultModel || '').trim()
-    if (configured && this.entries.has(configured)) return configured
-    // 3. First exposed model when catalog is ready
-    return this.orderedIds[0] || configured || ''
+    const baked = String(this.cfg.defaultModel || '').trim()
+    return (baked && this.entries.has(baked)) ? baked : (this.modelInfos[0]?.id || baked || '')
   }
 
   snapshot() {
-    const prefId = this.preferredMagpieDefaultId()
-    const prefEntry = prefId ? this.entries.get(prefId) : undefined
+    const id = this.preferredDefaultId()
+    const n = this.modelInfos.length
     return {
-      connected: this.lastSyncAt > 0 && this.lastError === '',
-      baseUrl: this.baseUrl(),
-      modelCount: this.orderedIds.length,
-      defaultModel: prefEntry ? prefEntry.displayName : (prefId || '-'),
+      connected: this.lastSyncAt > 0 && !this.lastError,
+      baseUrl: this.base,
+      modelCount: n,
+      defaultModel: this.entries.get(id)?.displayName || id || '-',
       lastError: this.lastError,
-      statusZh: this.lastError
-        ? `连接失败：${this.lastError}`
-        : this.lastSyncAt > 0
-          ? `已连接 · ${this.orderedIds.length} 个模型`
-          : '正在连接 Magpie 网关…',
-      statusEn: this.lastError
-        ? `Error: ${this.lastError}`
-        : this.lastSyncAt > 0
-          ? `Connected · ${this.orderedIds.length} models`
-          : 'Connecting to Magpie…',
+      statusZh: this.lastError ? `连接失败：${this.lastError}` : (this.lastSyncAt > 0 ? `已连接 · ${n} 个模型` : '正在连接 Magpie 网关…'),
+      statusEn: this.lastError ? `Error: ${this.lastError}` : (this.lastSyncAt > 0 ? `Connected · ${n} models` : 'Connecting to Magpie…'),
     }
   }
 
-  toResolvedModelInfo(provider, entry, fallbackId = '') {
-    const id = entry?.id || fallbackId
-    const cw = entry?.contextWindow ?? DEFAULT_CONTEXT_WINDOW
-    const reasoning = reasoningBlockFor(entry)
-    return {
-      provider: provider || PROVIDER_ID,
-      id,
-      name: entry?.displayName || id,
-      inputModalities: entry?.image ? ['text', 'image'] : ['text'],
-      context: { contextWindow: cw },
-      defaultMaxTokens: defaultOutputBudget(cw, entry?.outputLimit),
-      ...(reasoning ? { reasoning } : {}),
-    }
-  }
-
-  /**
-   * Syncs Magpie's selected default model into DSH Go's `agentDefaultModel` service,
-   * strictly respecting any explicit user override inside DSH Go:
-   * - Never writes if user turned off `rememberLastSelection` (fixed default in DSH Go).
-   * - Only writes when DSH Go is still on its unconfigured stock DeepSeek default OR still on
-   *   the exact model previously applied by this bridge; if the user chose another model/provider
-   *   inside DSH Go, their choice wins.
-   */
-  async syncDefaultModelIfUnset() {
+  async syncDefaultModel() {
     const adm = this.defaultModelService
     if (!adm || typeof adm.currentSelection !== 'function' || typeof adm.saveSelection !== 'function') return
     if (typeof adm.remembersLastSelection === 'function' && !adm.remembersLastSelection()) return
+    const desiredId = this.preferredDefaultId()
+    const entry = desiredId && this.entries.get(desiredId)
+    if (!entry) return
 
-    const desiredId = this.preferredMagpieDefaultId()
-    if (!desiredId) return
-    const desiredEntry = this.entries.get(desiredId)
-    if (!desiredEntry) return
-
-    if (!this.syncStateLoaded) {
-      this.syncState = await readSyncState()
-      this.syncStateLoaded = true
+    if (!this.syncState) {
+      try { this.syncState = obj(JSON.parse(await readFile(syncPath(), 'utf8'))) ?? {} } catch { this.syncState = {} }
     }
+    const cur = adm.currentSelection()
+    const curProv = String(cur?.provider || ''), curMod = String(cur?.model || '')
+    const lastMod = String(this.syncState.lastAppliedModel || ''), lastEff = String(this.syncState.lastAppliedEffort || '')
+    const isStock = STOCK_PROVIDERS.has(curProv) && STOCK_MODELS.has(curMod)
+    const isOurs = curProv === PROVIDER_ID && curMod !== '' && (curMod === lastMod || (!lastMod && curMod === desiredId))
+    if (!isStock && !isOurs) return
 
-    const cur = adm.currentSelection?.()
-    const curProvider = String(cur?.provider || '')
-    const curModel = String(cur?.model || '')
-    const lastApplied = String(this.syncState.lastAppliedModel || '')
-    const lastAppliedEffort = String(this.syncState.lastAppliedEffort || '')
-
-    const isStockDefault = STOCK_DSH_PROVIDERS.has(curProvider) && STOCK_DSH_MODELS.has(curModel)
-    const isStillOurApplied = curProvider === PROVIDER_ID && curModel !== '' && (curModel === lastApplied || (!lastApplied && curModel === desiredId))
-    if (!isStockDefault && !isStillOurApplied) {
-      // User explicitly chose a different provider or model inside DSH Go -> honor their setting!
+    const rb = entry.reasoningBlock
+    const curEff = str(cur?.reasoningEffort)
+    const nextEff = curEff && rb?.efforts.some(e => e.id === curEff) ? curEff : rb?.defaultEffort
+    const saveState = async () => {
+      this.syncState = { lastAppliedModel: desiredId, lastAppliedEffort: nextEff || '' }
+      try { const p = syncPath(); await mkdir(dirname(p), { recursive: true }); await writeFile(p, JSON.stringify(this.syncState), 'utf8') } catch {}
+    }
+    if (curProv === PROVIDER_ID && curMod === desiredId && (curEff || '') === (nextEff || '')) {
+      if (lastMod !== desiredId || lastEff !== (nextEff || '')) await saveState()
       return
     }
-
-    const reasoning = reasoningBlockFor(desiredEntry)
-    const allowedEfforts = reasoning?.efforts?.map(e => e.id) ?? []
-    const curEffort = typeof cur?.reasoningEffort === 'string' ? cur.reasoningEffort : undefined
-    const nextEffort = curEffort && allowedEfforts.includes(curEffort)
-      ? curEffort
-      : reasoning?.defaultEffort
-
-    if (curProvider === PROVIDER_ID && curModel === desiredId && (curEffort || '') === (nextEffort || '')) {
-      if (lastApplied !== desiredId || lastAppliedEffort !== (nextEffort || '')) {
-        this.syncState = { lastAppliedModel: desiredId, lastAppliedEffort: nextEffort || '' }
-        await writeSyncState(this.syncState)
-      }
-      return
-    }
-
     try {
-      const next = {
-        provider: PROVIDER_ID,
-        model: desiredId,
-        ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
-      }
-      const receipt = await adm.saveSelection(next, cur ? { ifCurrent: cur } : {})
-      if (!receipt || receipt.status === 'saved') {
-        this.syncState = { lastAppliedModel: desiredId, lastAppliedEffort: nextEffort || '' }
-        await writeSyncState(this.syncState)
-      }
+      const r = await adm.saveSelection({ provider: PROVIDER_ID, model: desiredId, ...(nextEff ? { reasoningEffort: nextEff } : {}) }, cur ? { ifCurrent: cur } : {})
+      if (!r || r.status === 'saved') await saveState()
     } catch {}
-  }
-
-  fingerprintOf(map, ids) {
-    return ids.map(id => {
-      const e = map.get(id)
-      return `${id}|${e?.displayName}|${e?.image ? 1 : 0}|${e?.contextWindow || 0}|${e?.outputLimit || 0}|${(e?.efforts || []).join(',')}`
-    }).join('\n')
-  }
-
-  currentModels(provider = PROVIDER_ID) {
-    return this.orderedIds.map(id => this.toResolvedModelInfo(provider, this.entries.get(id), id))
   }
 
   async refreshModels(force = false) {
     if (this.refreshing) return this.refreshing
-    const ttlMs = Math.max(10, Number(this.cfg.refreshSeconds || 30)) * 1000
-    if (!force && this.lastSyncAt > 0 && Date.now() - this.lastSyncAt < ttlMs) {
-      return this.currentModels(PROVIDER_ID)
-    }
+    const ttl = Math.max(10, Number(this.cfg.refreshSeconds || 30)) * 1000
+    if (!force && this.lastSyncAt > 0 && Date.now() - this.lastSyncAt < ttl) return this.modelInfos
     this.refreshing = (async () => {
       const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 15_000)
+      const t = setTimeout(() => ctrl.abort(), 15_000)
+      t.unref?.()
       try {
         const { res } = await openDirectHttp({
-          url: `${this.baseUrl()}/models`,
+          parsed: this.urls.models,
+          url: `${this.base}/models`,
           method: 'GET',
-          headers: this.headers(),
+          headers: this.jsonHeaders,
           signal: ctrl.signal,
-          connectTimeoutMs: 10_000,
-          responseTimeoutMs: 15_000,
+          connectMs: 10_000,
+          responseMs: 15_000,
         })
-        const text = await readAllText(res)
-        if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
-          throw new Error(`HTTP ${res.statusCode}: ${text.slice(0, 200)}`)
-        }
-        const json = JSON.parse(text)
-        const raw = Array.isArray(json?.data) ? json.data : []
-        const nextMap = new Map()
-        const nextIds = []
+        const text = await readText(res)
+        if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) throw new Error(`HTTP ${res.statusCode}: ${text.slice(0, 200)}`)
+        const parsed = JSON.parse(text)
+        const raw = Array.isArray(parsed?.data) ? parsed.data : []
+        const map = new Map()
+        const list = []
         for (const item of raw) {
-          const entry = decodeModelEntry(item)
-          if (entry && !nextMap.has(entry.id)) {
-            nextMap.set(entry.id, entry)
-            nextIds.push(entry.id)
-          }
+          const e = decodeModel(item)
+          if (e && !map.has(e.id)) { map.set(e.id, e); list.push(e) }
         }
-        // Keep `default` first if present so picker surfaces Magpie's chosen model right at the top
-        nextIds.sort((a, b) => (a === 'default' ? -1 : b === 'default' ? 1 : 0))
-        this.entries = nextMap
-        this.orderedIds = nextIds
+        list.sort((a, b) => (a.id === 'default' ? -1 : b.id === 'default' ? 1 : 0))
+        this.entries = map
+        this.modelInfos = list.map(e => e.info)
         this.lastSyncAt = Date.now()
         this.lastError = ''
-
-        const fp = this.fingerprintOf(nextMap, nextIds)
-        if (fp !== this.lastFingerprint) {
-          this.lastFingerprint = fp
+        const fp = list.map(e => e.fp).join('\n')
+        if (fp !== this.lastFp) {
+          this.lastFp = fp
           try { this.ctx.emit?.('llm/adapters-updated') } catch {}
           try { this.ctx.emit?.('llm/models-updated', PROVIDER_ID) } catch {}
         }
-        await this.syncDefaultModelIfUnset()
+        await this.syncDefaultModel()
       } catch (err) {
-        this.lastError = describeError(err)
+        this.lastError = errText(err)
       } finally {
-        clearTimeout(timer)
+        clearTimeout(t)
         this.refreshing = null
         this.notify()
       }
-      return this.currentModels(PROVIDER_ID)
+      return this.modelInfos
     })()
     return this.refreshing
   }
 
   async listModels(provider = PROVIDER_ID) {
-    if (this.orderedIds.length === 0) {
-      await this.refreshModels(true)
-    } else {
-      void this.refreshModels(false)
-    }
-    return this.currentModels(provider)
+    if (!this.modelInfos.length) await this.refreshModels(true)
+    else void this.refreshModels(false)
+    return provider === PROVIDER_ID ? this.modelInfos : this.modelInfos.map(m => ({ ...m, provider }))
   }
 
   async resolveModel(provider, model) {
-    if (this.orderedIds.length === 0) {
-      await this.refreshModels(true)
-    }
-    const cleanId = String(model || '').startsWith(`${PROVIDER_ID}/`)
-      ? String(model).slice(PROVIDER_ID.length + 1)
-      : String(model || '')
-    const entry = this.entries.get(cleanId)
-    return this.toResolvedModelInfo(provider || PROVIDER_ID, entry, cleanId)
+    if (!this.modelInfos.length) await this.refreshModels(true)
+    const id = stripPrefix(model)
+    const info = this.entries.get(id)?.info
+    const p = provider || PROVIDER_ID
+    if (info) return p === PROVIDER_ID ? info : { ...info, provider: p }
+    return { provider: p, id, name: id, inputModalities: ['text'], context: { contextWindow: DEFAULT_CW }, defaultMaxTokens: defaultBudget(DEFAULT_CW) }
   }
 
   async prepareCall(provider, model, signal) {
     const info = await this.resolveModel(provider, model)
     return {
       model: info,
-      stream: (options) => {
-        const mergedSignal = signal && options?.signal
-          ? AbortSignal.any([signal, options.signal])
-          : (signal || options?.signal)
-        return this.stream({ ...options, provider: provider || PROVIDER_ID, model: info.id, signal: mergedSignal })
-      },
+      stream: opts => this.stream({
+        ...opts,
+        provider: provider || PROVIDER_ID,
+        model: info.id,
+        signal: signal && opts?.signal ? AbortSignal.any([signal, opts.signal]) : (signal || opts?.signal),
+      }),
     }
   }
 
   async *stream(options) {
-    const rawModel = String(options?.model ?? '')
-    const modelId = rawModel.startsWith(`${PROVIDER_ID}/`)
-      ? rawModel.slice(PROVIDER_ID.length + 1)
-      : rawModel
-    if (this.orderedIds.length === 0) {
-      await this.refreshModels(true)
-    }
+    const modelId = stripPrefix(options?.model)
+    if (!this.modelInfos.length) await this.refreshModels(true)
     const entry = this.entries.get(modelId)
-    const useResponses = requiresResponsesApi(entry?.nativeEndpoints)
-    const endpoint = useResponses ? `${this.baseUrl()}/responses` : `${this.baseUrl()}/chat/completions`
+    const useResp = entry?.useResponses === true
     const firstMs = Math.max(15_000, Number(this.cfg.firstEventTimeoutMs || 300_000))
     const idleMs = Math.max(15_000, Number(this.cfg.idleTimeoutMs || 180_000))
 
     let payload
-    try {
-      payload = useResponses
-        ? await buildResponsesBody(modelId, options, entry, this.attachments)
-        : await buildChatCompletionsBody(modelId, options, entry, this.attachments)
-    } catch (err) {
-      yield { type: 'finish', reason: { kind: 'error', failure: classifyFailure(`Build request failed: ${describeError(err)}`) } }
-      return
-    }
+    try { payload = await buildBody(modelId, options, entry, this.attachments, useResp) }
+    catch (err) { yield failEvent(`Build request failed: ${errText(err)}`); return }
 
     let conn
     try {
       conn = await openDirectHttp({
-        url: endpoint,
+        parsed: useResp ? this.urls.resp : this.urls.chat,
+        url: `${this.base}${useResp ? '/responses' : '/chat/completions'}`,
         method: 'POST',
-        headers: this.headers(),
+        headers: this.sseHeaders,
         body: JSON.stringify(payload),
         signal: options?.signal,
-        connectTimeoutMs: 25_000,
-        responseTimeoutMs: firstMs,
+        connectMs: 25_000,
+        responseMs: firstMs,
       })
     } catch (err) {
-      if (options?.signal?.aborted) {
-        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Request aborted' } } }
-        return
-      }
-      const desc = describeError(err)
-      const hint = /ECONNREFUSED|ETIMEDOUT/.test(desc)
-        ? '（请确认 Magpie 正在运行且已关闭电池优化）'
-        : ''
-      yield {
-        type: 'finish',
-        reason: { kind: 'error', failure: classifyFailure(`Magpie gateway unreachable: ${desc}${hint}`) },
-      }
+      if (options?.signal?.aborted) { yield ABORT_EVENT; return }
+      const d = errText(err)
+      yield failEvent(`Magpie gateway unreachable: ${d}${/ECONNREFUSED|ETIMEDOUT/.test(d) ? '（请确认 Magpie 正在运行且已关闭电池优化）' : ''}`)
       return
     }
 
     const { res } = conn
     const status = res.statusCode ?? 0
     if (status < 200 || status >= 300) {
-      const detail = await readAllText(res).catch(() => '')
-      const retryAfterMs = parseRetryAfter(res.headers)
-      yield {
-        type: 'finish',
-        reason: {
-          kind: 'error',
-          failure: classifyFailure(`Magpie HTTP ${status}: ${detail.slice(0, 500)}`, status, retryAfterMs),
-        },
-      }
+      const detail = await readText(res).catch(() => '')
+      yield failEvent(`Magpie HTTP ${status}: ${detail.slice(0, 500)}`, status, parseRetryAfter(res.headers))
       return
     }
 
     const writer = new BlockWriter()
-    let sawToolCall = false
-    let finishReason = ''
+    const callIds = useResp ? new Map() : null
+    let sawTool = false, finishReason = ''
 
     try {
-      if (useResponses) {
-        const callIdsByItem = new Map()
-        for await (const ev of readNodeSse(res, idleMs, options?.signal)) {
-          if (ev.data === '[DONE]') break
-          let json
-          try { json = JSON.parse(ev.data) } catch { continue }
-          const type = textOf(json?.type) || ev.event
+      for await (const ev of readSse(res, idleMs, options?.signal)) {
+        if (ev.data === '[DONE]') break
+        let json
+        try { json = JSON.parse(ev.data) } catch { continue }
+
+        if (useResp) {
+          const type = str(json?.type) || ev.event
           if (type === 'error' || type === 'response.failed') {
-            const errObj = asRecord(json?.error) || asRecord(json?.response?.error)
-            const msg = String(errObj?.message || errObj?.code || 'Upstream Responses error')
-            yield { type: 'finish', reason: { kind: 'error', failure: classifyFailure(msg) } }
+            const e = obj(json?.error) || obj(json?.response?.error)
+            yield failEvent(String(e?.message || e?.code || 'Upstream Responses error'))
             return
           }
-          if (type === 'response.output_text.delta' && typeof json.delta === 'string') {
-            writer.text(json.delta)
-          } else if (
-            (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') &&
-            typeof json.delta === 'string'
-          ) {
-            writer.reasoning(json.delta)
-          } else if (type === 'response.output_item.added' && json?.item?.type === 'function_call') {
-            sawToolCall = true
-            const itemKey = String(json.item.id || json.output_index || '0')
-            const callId = textOf(json.item.call_id) || textOf(json.item.id) || `call_${itemKey}`
-            callIdsByItem.set(itemKey, callId)
-            writer.tool(`resp:${itemKey}`, {
-              id: callId,
-              name: textOf(json.item.name),
-              argumentsDelta: textOf(json.item.arguments) || '',
-            })
+          if (type === 'response.output_text.delta' && typeof json.delta === 'string') writer.text(json.delta)
+          else if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && typeof json.delta === 'string') writer.reasoning(json.delta)
+          else if (type === 'response.output_item.added' && json?.item?.type === 'function_call') {
+            sawTool = true
+            const k = String(json.item.id || json.output_index || '0')
+            const cid = str(json.item.call_id) || str(json.item.id) || `call_${k}`
+            callIds.set(k, cid)
+            writer.tool(`resp:${k}`, { id: cid, name: str(json.item.name), argumentsDelta: str(json.item.arguments) || '' })
           } else if (type === 'response.function_call_arguments.delta') {
-            sawToolCall = true
-            const itemKey = String(json.item_id || json.output_index || '0')
-            writer.tool(`resp:${itemKey}`, {
-              id: callIdsByItem.get(itemKey),
-              argumentsDelta: textOf(json.delta) || '',
-            })
+            sawTool = true
+            const k = String(json.item_id || json.output_index || '0')
+            writer.tool(`resp:${k}`, { id: callIds.get(k), argumentsDelta: str(json.delta) || '' })
           } else if (type === 'response.completed' || type === 'response.incomplete') {
-            const u = asRecord(json?.response?.usage)
-            if (u) {
-              const input = numOf(u.input_tokens) ?? 0
-              const output = numOf(u.output_tokens) ?? 0
-              const cached = numOf(asRecord(u.input_tokens_details)?.cached_tokens)
-              const reasoning = numOf(asRecord(u.output_tokens_details)?.reasoning_tokens)
-              writer.usage = {
-                inputTokens: cached === undefined ? input : Math.max(0, input - cached),
-                outputTokens: output,
-                ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
-                ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
-              }
-            }
+            const u = extractUsage(json?.response?.usage, true)
+            if (u) writer.usage = u
             if (type === 'response.incomplete') finishReason = 'length'
           }
-          for (const chunk of writer.drain()) yield chunk
-        }
-      } else {
-        for await (const ev of readNodeSse(res, idleMs, options?.signal)) {
-          if (ev.data === '[DONE]') break
-          let json
-          try { json = JSON.parse(ev.data) } catch { continue }
-          const errObj = asRecord(json?.error)
-          if (errObj) {
-            const msg = String(errObj.message || errObj.code || 'Upstream error')
-            yield { type: 'finish', reason: { kind: 'error', failure: classifyFailure(msg) } }
-            return
-          }
-          const usage = asRecord(json?.usage)
-          if (usage) {
-            const prompt = numOf(usage.prompt_tokens) ?? numOf(usage.input_tokens)
-            const completion = numOf(usage.completion_tokens) ?? numOf(usage.output_tokens)
-            const cached = numOf(asRecord(usage.prompt_tokens_details)?.cached_tokens)
-            const reasoning = numOf(asRecord(usage.completion_tokens_details)?.reasoning_tokens)
-            if (prompt !== undefined || completion !== undefined) {
-              writer.usage = {
-                inputTokens: prompt === undefined ? 0 : (cached === undefined ? prompt : Math.max(0, prompt - cached)),
-                outputTokens: completion ?? 0,
-                ...(cached === undefined ? {} : { cacheReadTokens: cached }),
-                ...(reasoning === undefined ? {} : { reasoningTokens: reasoning }),
-              }
-            }
-          }
-          const choice = asRecord((asArray(json?.choices) ?? [])[0])
+        } else {
+          const e = obj(json?.error)
+          if (e) { yield failEvent(String(e.message || e.code || 'Upstream error')); return }
+          const u = extractUsage(json?.usage, false)
+          if (u) writer.usage = u
+          const choice = obj(json?.choices?.[0])
           if (choice) {
-            const delta = asRecord(choice.delta)
+            const delta = obj(choice.delta)
             if (delta) {
-              const rText = textOf(delta.reasoning_content) ?? textOf(delta.reasoning)
-              if (rText) writer.reasoning(rText)
+              const r = str(delta.reasoning_content) ?? str(delta.reasoning)
+              if (r) writer.reasoning(r)
               if (typeof delta.content === 'string') writer.text(delta.content)
-              for (const [pos, rawCall] of (asArray(delta.tool_calls) ?? []).entries()) {
-                const c = asRecord(rawCall)
-                if (!c) continue
-                sawToolCall = true
-                const fn = asRecord(c.function)
-                const idx = typeof c.index === 'number' ? c.index : pos
-                writer.tool(`tool:${idx}`, {
-                  id: textOf(c.id),
-                  name: textOf(fn?.name),
-                  argumentsDelta: textOf(fn?.arguments),
-                })
+              if (Array.isArray(delta.tool_calls)) {
+                for (let i = 0; i < delta.tool_calls.length; i++) {
+                  const c = obj(delta.tool_calls[i])
+                  if (!c) continue
+                  sawTool = true
+                  const fn = obj(c.function)
+                  writer.tool(`tool:${typeof c.index === 'number' ? c.index : i}`, { id: str(c.id), name: str(fn?.name), argumentsDelta: str(fn?.arguments) })
+                }
               }
             }
-            const fr = textOf(choice.finish_reason)
+            const fr = str(choice.finish_reason)
             if (fr) finishReason = fr
           }
-          for (const chunk of writer.drain()) yield chunk
         }
+        yield* writer.drain()
       }
 
-      if (finishReason === 'length' || finishReason === 'max_tokens') {
-        writer.finish = { kind: 'max-tokens' }
-      } else if (sawToolCall || finishReason === 'tool_calls' || finishReason === 'function_call') {
-        writer.finish = { kind: 'tool-calls' }
-      } else {
-        writer.finish = { kind: 'stop' }
-      }
-      for (const chunk of writer.finalize()) yield chunk
+      writer.finish = finishReason === 'length' || finishReason === 'max_tokens'
+        ? { kind: 'max-tokens' }
+        : (sawTool || finishReason === 'tool_calls' || finishReason === 'function_call' ? { kind: 'tool-calls' } : { kind: 'stop' })
+      yield* writer.finalize()
     } catch (err) {
-      if (options?.signal?.aborted) {
-        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Request aborted' } } }
-        return
-      }
-      yield {
-        type: 'finish',
-        reason: { kind: 'error', failure: classifyFailure(`Magpie stream failed: ${describeError(err)}`) },
-      }
+      yield options?.signal?.aborted ? ABORT_EVENT : failEvent(`Magpie stream failed: ${errText(err)}`)
     }
   }
 }
@@ -1261,24 +848,12 @@ export function apply(ctx, options = {}) {
   const adapter = new MagpieBridgeAdapter(ctx, options)
   const handle = ctx.llm.registerAdapter([PROVIDER_ID], adapter)
 
-  // Optional attachment store for multimodal image input
-  ctx.inject?.(['attachment'], attCtx => {
-    adapter.attachments = attCtx.attachment
-    return () => { adapter.attachments = undefined }
-  })
-
-  // Optional DSH Go default-model service: keeps DSH Go synced with Magpie's selected model
-  // unless the user explicitly chose/pinned another default model inside DSH Go.
-  ctx.inject?.(['agentDefaultModel'], admCtx => {
-    adapter.defaultModelService = admCtx.agentDefaultModel
-    void adapter.syncDefaultModelIfUnset()
-    return () => { adapter.defaultModelService = undefined }
-  })
+  ctx.inject?.(['attachment'], c => { adapter.attachments = c.attachment; return () => { adapter.attachments = undefined } })
+  ctx.inject?.(['agentDefaultModel'], c => { adapter.defaultModelService = c.agentDefaultModel; void adapter.syncDefaultModel(); return () => { adapter.defaultModelService = undefined } })
 
   void adapter.refreshModels(true)
-  const intervalMs = Math.max(15, Number(options.refreshSeconds || 30)) * 1000
-  const timer = setInterval(() => void adapter.refreshModels(false), intervalMs)
-  if (typeof timer.unref === 'function') timer.unref()
+  const timer = setInterval(() => void adapter.refreshModels(false), Math.max(15, Number(options.refreshSeconds || 30)) * 1000)
+  timer.unref?.()
 
   ctx.effect(() => () => {
     clearInterval(timer)
@@ -1288,8 +863,8 @@ export function apply(ctx, options = {}) {
 
   ctx.inject?.(['dshGo'], dshCtx => {
     dshCtx.dshGo.panel('magpie-bridge', {
-      view: (_scope, caps) => {
-        const isEn = String(caps?.locale || '').startsWith('en')
+      view: (_s, caps) => {
+        const en = String(caps?.locale || '').startsWith('en')
         return {
           type: 'stack',
           title: 'Magpie',
@@ -1297,29 +872,17 @@ export function apply(ctx, options = {}) {
             {
               type: 'keyValue',
               items: [
-                [isEn ? 'Status' : '状态', { $bind: isEn ? 'statusEn' : 'statusZh' }],
-                [isEn ? 'Gateway' : '网关地址', { $bind: 'baseUrl' }],
-                [isEn ? 'Models' : '可用模型', { $bind: 'modelCount' }],
-                [isEn ? 'Default' : '默认模型', { $bind: 'defaultModel' }],
+                [en ? 'Status' : '状态', { $bind: en ? 'statusEn' : 'statusZh' }],
+                [en ? 'Gateway' : '网关地址', { $bind: 'baseUrl' }],
+                [en ? 'Models' : '可用模型', { $bind: 'modelCount' }],
+                [en ? 'Default' : '默认模型', { $bind: 'defaultModel' }],
               ],
             },
-            {
-              type: 'actions',
-              items: [
-                {
-                  label: isEn ? 'Refresh models' : '刷新模型列表',
-                  action: 'refresh',
-                  style: 'primary',
-                },
-              ],
-            },
+            { type: 'actions', items: [{ label: en ? 'Refresh models' : '刷新模型列表', action: 'refresh', style: 'primary' }] },
           ],
         }
       },
-      data: (_scope, emit) => {
-        emit(adapter.snapshot())
-        return adapter.subscribe(snap => emit(snap))
-      },
+      data: (_s, emit) => { emit(adapter.snapshot()); return adapter.subscribe(emit) },
       actions: {
         refresh: async () => {
           await adapter.refreshModels(true)

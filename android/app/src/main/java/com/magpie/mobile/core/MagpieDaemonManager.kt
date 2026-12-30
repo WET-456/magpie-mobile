@@ -1,5 +1,6 @@
 package com.magpie.mobile.core
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
@@ -228,7 +229,7 @@ class MagpieDaemonManager(
 
             unexpectedExitCount++
             val err = "Core exited with code $exitCode"
-            appendLog("[android] $err (unexpected #$unexpectedExitCount — 若在后台发生，请在系统设置开启「无限制电池 + 自启动 + 锁定后台」)")
+            appendLog("[android] $err (unexpected #$unexpectedExitCount — 若在后台发生，请在系统设置开启「无限制电池 + 锁定后台」)")
             _status.value = _status.value.copy(phase = DaemonPhase.ERROR, error = err)
             val wait = backoffMs()
             appendLog("[android] retrying in ${wait / 1000}s...")
@@ -249,10 +250,11 @@ class MagpieDaemonManager(
         val cacheDir = File(context.cacheDir, "magpie").apply { mkdirs() }
         val tmpDir = File(context.cacheDir, "tmp").apply { mkdirs() }
 
+        val webBindHost = if (prefs.lanWebAccess) "0.0.0.0" else "127.0.0.1"
         val pb = ProcessBuilder(
             coreBin.absolutePath,
             "serve",
-            "--web=127.0.0.1:$webPort",
+            "--web=$webBindHost:$webPort",
         )
         pb.directory(homeDir)
         pb.redirectErrorStream(true)
@@ -270,14 +272,19 @@ class MagpieDaemonManager(
         env["MAGPIE_WEB_KEY"] = webKey
         env["MAGPIE_ANDROID_APP"] = "1"
         env["BROWSER"] = "none"
-        env["GOMEMLIMIT"] = "192MiB"
-        env["MAGPIE_BUN_HEAVY_MB"] = "220"
+        val budgets = computeAndroidMemoryBudgets(deviceTotalRamBytes())
+        env["GOMEMLIMIT"] = "${budgets.goMemLimitMiB}MiB"
+        env["MAGPIE_BUN_HEAVY_MB"] = budgets.bunHeavyMb.toString()
+        env["BUN_CONFIG_DNS_TIME_TO_LIVE_SECONDS"] = "120"
         env["MAGPIE_BUN"] = if (bunEnabled) bunFile.absolutePath else "none"
 
         val caPath = AndroidCaExporter.ensureBundle(context)
         if (!caPath.isNullOrBlank()) {
             env["SSL_CERT_FILE"] = caPath
-            env["NODE_EXTRA_CA_CERTS"] = caPath
+            env["NODE_USE_SYSTEM_CA"] = "1"
+            // Bun 1.5.0 loads SSL_CERT_FILE via NODE_USE_SYSTEM_CA=1; avoid setting
+            // NODE_EXTRA_CA_CERTS to the same file so Bun doesn't parse ~150+ certs twice.
+            env.remove("NODE_EXTRA_CA_CERTS")
         }
 
         // Propagate Android Wi-Fi/VPN system HTTP proxy if configured.
@@ -293,7 +300,7 @@ class MagpieDaemonManager(
             appendLog("[android] using system proxy $proxyUrl")
         }
 
-        appendLog("[android] launching ${coreBin.name} serve --web=127.0.0.1:$webPort (MAGPIE_BUN=${env["MAGPIE_BUN"]})")
+        appendLog("[android] launching ${coreBin.name} serve --web=$webBindHost:$webPort (MAGPIE_BUN=${env["MAGPIE_BUN"]})")
         return pb.start()
     }
 
@@ -320,6 +327,13 @@ class MagpieDaemonManager(
         return false
     }
 
+    private fun deviceTotalRamBytes(): Long = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching 0L
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.totalMem
+    }.getOrDefault(0L)
+
     private fun backoffMs(): Long {
         val steps = longArrayOf(1000L, 2000L, 5000L, 10000L, 20000L)
         val idx = restartAttempt.coerceAtMost(steps.lastIndex)
@@ -330,5 +344,23 @@ class MagpieDaemonManager(
     companion object {
         private const val TAG = "MagpieDaemon"
         private const val MAX_LOG_LINES = 300
+    }
+}
+
+internal data class AndroidMemoryBudgets(
+    val goMemLimitMiB: Int,
+    val bunHeavyMb: Int,
+)
+
+/**
+ * Scales Go's GOMEMLIMIT and Bun's recycle threshold with device RAM so flagship phones
+ * (8-24 GB RAM) don't thrash GC or recycle warm Bun plugin hosts during long conversations.
+ */
+internal fun computeAndroidMemoryBudgets(totalRamBytes: Long): AndroidMemoryBudgets {
+    val totalGiB = totalRamBytes / (1024L * 1024L * 1024L)
+    return when {
+        totalGiB >= 10L -> AndroidMemoryBudgets(goMemLimitMiB = 512, bunHeavyMb = 512)
+        totalGiB >= 6L -> AndroidMemoryBudgets(goMemLimitMiB = 384, bunHeavyMb = 384)
+        else -> AndroidMemoryBudgets(goMemLimitMiB = 256, bunHeavyMb = 280)
     }
 }

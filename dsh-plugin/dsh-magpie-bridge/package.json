@@ -1,6 +1,6 @@
 {
   "name": "dsh-magpie-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lightweight Cordis bridge plugin connecting DSH Go directly to your local Magpie Mobile gateway (/v1/models + streaming chat).",
   "license": "MIT",
   "type": "module",

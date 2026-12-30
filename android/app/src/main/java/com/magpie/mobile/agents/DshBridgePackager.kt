@@ -23,7 +23,7 @@ sealed interface DshExportResult {
  * permissions, zero cross-app filesystem writes — Android 17+ safe).
  */
 object DshBridgePackager {
-    const val VERSION = "0.2.0"
+    const val VERSION = "0.3.0"
     const val FILE_NAME = "dsh-magpie-bridge-$VERSION.tgz"
     private const val ASSET_DIR = "dsh-magpie-bridge"
     private const val FIXED_MTIME = 1700000000L
@@ -102,7 +102,7 @@ object DshBridgePackager {
     }
 
     /**
-     * API 29+: writes directly to `Downloads/Magpie/dsh-magpie-bridge-0.1.0.tgz` via MediaStore
+     * API 29+: writes directly to `Downloads/Magpie/dsh-magpie-bridge-0.3.0.tgz` via MediaStore
      * (overwriting our own existing file if present, zero permissions).
      * API 26-28: returns [DshExportResult.NeedsSaf] so the caller launches `CreateDocument`.
      */

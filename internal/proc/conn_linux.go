@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,12 @@ import (
 // the process holding it, among those whose descriptors this user may
 // read.
 func connOwner(client, server netip.AddrPort) (int, error) {
+	// Android app sandboxing and SELinux prevent non-root apps from reading
+	// other apps' /proc/<pid>/fd entries; scanning /proc/net/tcp* and every
+	// PID on every new loopback connection only burns 20-60ms per connection.
+	if runtime.GOOS == "android" && os.Geteuid() != 0 {
+		return 0, ErrNoOwner
+	}
 	inode := ""
 	read := false
 	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {

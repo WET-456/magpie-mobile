@@ -876,6 +876,7 @@ fun PluginsScreen(
                                     action = row.action,
                                     busy = busyKey != null && (busyKey == row.listing.`package` || busyKey == row.entry?.spec),
                                     desktopOnly = row.desktopOnly,
+                                    desktopReason = row.desktopReason,
                                     onAction = { onAction(row.listing) },
                                     onOpen = { detail = PluginDetail(row.listing, row.entry) },
                                 )
@@ -925,7 +926,8 @@ fun PluginsScreen(
                                     liked = isLiked(hit.`package`),
                                     action = actionFor(hit),
                                     busy = busyKey != null && (busyKey == hit.`package` || busyKey == e?.spec),
-                                    desktopOnly = PluginFilterPolicy.classifyListing(hit) == MobilePluginTier.DESKTOP_OR_AGENT,
+                                    desktopOnly = PluginFilterPolicy.desktopReason(hit) != null,
+                                    desktopReason = PluginFilterPolicy.desktopReason(hit),
                                     onAction = { onAction(hit) },
                                     onOpen = { detail = PluginDetail(hit, e) },
                                 )
@@ -1628,6 +1630,7 @@ private fun PluginListingCard(
     action: PluginCardAction,
     busy: Boolean,
     desktopOnly: Boolean,
+    desktopReason: String? = null,
     onAction: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -1676,7 +1679,7 @@ private fun PluginListingCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (!listing.kindUnknown) KindChip(kind)
-            if (desktopOnly) PmChip("桌面", bg = c.pill, fg = c.muted)
+            if (desktopOnly) PmChip(desktopReason ?: "桌面", bg = c.pill, fg = c.muted)
             if (listing.github != null) {
                 PmChip("GitHub 社区", bg = c.amberSoft, fg = c.amber)
                 if (listing.github.stars > 0) GithubStars(listing.github.stars)
@@ -2304,7 +2307,12 @@ private fun PluginDetailSheet(
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KindChip(kind)
-                if (tier == MobilePluginTier.DESKTOP_OR_AGENT) PmChip("桌面", bg = c.pill, fg = c.muted)
+                if (tier == MobilePluginTier.DESKTOP_OR_AGENT) {
+                    val reason = listing?.let { PluginFilterPolicy.desktopReason(it) }
+                        ?: entry?.let { PluginFilterPolicy.desktopReason(it) }
+                        ?: "桌面"
+                    PmChip(reason, bg = c.pill, fg = c.muted)
+                }
                 if (listing?.github != null) PmChip("GitHub 社区", bg = c.amberSoft, fg = c.amber)
                 if (entry != null) PmChip(if (entry.off) "已停用" else "已安装", bg = if (entry.off) c.pill else c.greenSoft, fg = if (entry.off) c.muted else c.green)
                 if (listing?.replaces?.isNotBlank() == true) PmChip("替代内置订阅", bg = c.accentSoft, fg = c.accent)

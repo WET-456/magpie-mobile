@@ -354,6 +354,48 @@ func TestNoNetdIsTheDialsError(t *testing.T) {
 	}
 }
 
+// Repeated lookups within the short TTL are served from memory without
+// hitting netd again, and expire cleanly once the TTL elapses.
+func TestNetdCachesRepeatedLookups(t *testing.T) {
+	oldPos, oldNeg := netdPositiveTTL, netdNegativeTTL
+	netdPositiveTTL, netdNegativeTTL = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { netdPositiveTTL, netdNegativeTTL = oldPos, oldNeg })
+
+	netd := startNetd(t)
+	netd.addrs["cached.example"] = []netip.Addr{
+		netip.MustParseAddr("198.51.100.7"),
+	}
+	r := asGoOnAndroid(Dial(netd.path, []string{droppedServer(t)}))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	got1, err := r.LookupHost(ctx, "cached.example")
+	if err != nil || !slices.Equal(got1, []string{"198.51.100.7"}) {
+		t.Fatalf("first lookup = %q, %v", got1, err)
+	}
+	firstCount := len(netd.wasAsked())
+	if firstCount == 0 {
+		t.Fatal("expected first lookup to query netd")
+	}
+
+	got2, err := r.LookupHost(ctx, "cached.example")
+	if err != nil || !slices.Equal(got2, []string{"198.51.100.7"}) {
+		t.Fatalf("cached lookup = %q, %v", got2, err)
+	}
+	if len(netd.wasAsked()) != firstCount {
+		t.Fatalf("cached lookup queried netd again: %q", netd.wasAsked())
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	got3, err := r.LookupHost(ctx, "cached.example")
+	if err != nil || !slices.Equal(got3, []string{"198.51.100.7"}) {
+		t.Fatalf("post-expiry lookup = %q, %v", got3, err)
+	}
+	if len(netd.wasAsked()) <= firstCount {
+		t.Fatalf("expected post-expiry lookup to re-query netd, asked=%q", netd.wasAsked())
+	}
+}
+
 func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
 	t.Helper()
 	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, RecursionDesired: true})

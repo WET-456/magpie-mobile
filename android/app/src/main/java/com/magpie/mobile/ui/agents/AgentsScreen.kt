@@ -466,7 +466,7 @@ fun AgentsScreen(
                                 )
                             }
                             Text(
-                                text = "切换到 dsh-go 等客户端时，若系统冻结 Magpie 后台会导致 127.0.0.1:3425 连接超时。请关闭电池优化、允许常驻通知并放行厂商自启动。",
+                                text = "切换到 dsh-go 等客户端时，若系统冻结 Magpie 后台会导致 127.0.0.1:3425 连接超时。请关闭电池优化、允许常驻通知并放行后台运行权限。",
                                 color = c.fg2,
                                 fontSize = 12.sp,
                                 lineHeight = 16.5.sp,
@@ -502,7 +502,7 @@ fun AgentsScreen(
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     modifier = Modifier.height(34.dp),
                                 ) {
-                                    Text("自启动权限", fontSize = 12.sp)
+                                    Text("后台权限", fontSize = 12.sp)
                                 }
                             }
                         }

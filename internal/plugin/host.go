@@ -1869,8 +1869,8 @@ var (
 
 func init() {
 	if runtime.GOOS == "android" {
-		heavyMB = 256
-		restQuiet = 15 * time.Second
+		heavyMB = 384
+		restQuiet = 120 * time.Second
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/yetone/magpie/internal/proc"
@@ -16,6 +17,11 @@ import (
 // neither (no gsettings, or no GNOME proxy schema, and no kioslaverc) has
 // none; a gsettings that is there and fails is a failed read.
 func system() (Proxy, bool) {
+	// Android has neither GNOME gsettings nor KDE kioslaverc; the host app
+	// injects Android's system proxy via *_PROXY environment variables.
+	if runtime.GOOS == "android" {
+		return Proxy{}, true
+	}
 	kde := func() Proxy {
 		b, err := os.ReadFile(filepath.Join(configDir(), "kioslaverc"))
 		if err != nil {

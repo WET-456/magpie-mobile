@@ -1,5 +1,7 @@
 package com.magpie.mobile.ui.hub
 
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,11 +22,13 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,14 +63,17 @@ import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.MagpieForegroundService
+import com.magpie.mobile.core.MagpiePeerLink
 import com.magpie.mobile.core.RunMode
 import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.CallerKeyItem
+import com.magpie.mobile.data.ProviderItem
 import kotlinx.coroutines.CancellationException
 import com.magpie.mobile.data.SettingsSummary
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.PillBadge
+import com.magpie.mobile.ui.components.QrCodeDialog
 import com.magpie.mobile.ui.components.ScreenHeader
 import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.copyToClipboard
@@ -91,15 +98,23 @@ fun GatewayLanScreen(
     val runMode by app.prefs.runMode.collectAsState()
     var settings by remember { mutableStateOf(app.uiCache.settingsSummary) }
     var callerKeys by remember { mutableStateOf(app.uiCache.callerKeys) }
+    var remotePeers by remember {
+        mutableStateOf(app.uiCache.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET })
+    }
+    var lanWebAccess by remember { mutableStateOf(app.prefs.lanWebAccess) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busyLan by remember { mutableStateOf(false) }
+    var busyPeer by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
     var showAddKeyDialog by remember { mutableStateOf(false) }
     var newKeyName by remember { mutableStateOf("") }
     var mintedSecret by remember { mutableStateOf<String?>(null) }
     var confirmDeleteKey by remember { mutableStateOf<CallerKeyItem?>(null) }
+    var showConnectPeerDialog by remember { mutableStateOf(false) }
+    var peerShareBundle by remember { mutableStateOf<Triple<String, String, String>?>(null) } // (peerLink, lanUrl, key)
+    var confirmRemovePeer by remember { mutableStateOf<ProviderItem?>(null) }
 
     var remoteLinkInput by remember {
         mutableStateOf(
@@ -120,6 +135,7 @@ fun GatewayLanScreen(
         if (preloadVersion > 0L) {
             app.uiCache.settingsSummary?.let { settings = it }
             if (app.uiCache.callerKeys.isNotEmpty()) callerKeys = app.uiCache.callerKeys
+            remotePeers = app.uiCache.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
         }
     }
 
@@ -131,6 +147,10 @@ fun GatewayLanScreen(
         try {
             settings = app.api.getSettings().also { app.uiCache.settingsSummary = it }
             callerKeys = app.api.getCallerKeys().keys.also { app.uiCache.callerKeys = it }
+            safeSuspendCatching { app.api.getProviders() }.onSuccess { resp ->
+                app.catalogSync.applyProvidersSnapshot(resp)
+                remotePeers = resp.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -197,6 +217,10 @@ fun GatewayLanScreen(
             item {
                 val lanOn = settings?.lan == true
                 val lanURLs = settings?.lanURLs.orEmpty()
+                val lanWebLinks = remember(lanURLs, lanWebAccess, status.webPort, status.webKey) {
+                    if (!lanWebAccess || status.isRemote) emptyList()
+                    else MagpiePeerLink.peerWebControlUrls(lanURLs, status.webPort, status.webKey)
+                }
                 MagpieCard(cornerRadius = 20.dp) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,7 +229,7 @@ fun GatewayLanScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("局域网共享", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = if (status.isRemote) "请在远端设备控制" else "允许同局域网设备访问本机网关",
+                                    text = if (status.isRemote) "请在远端设备控制" else "允许同局域网的电脑或其他手机调用本机网关",
                                     color = c.muted,
                                     fontSize = 12.sp,
                                 )
@@ -215,8 +239,12 @@ fun GatewayLanScreen(
                                 onCheckedChange = { on ->
                                     busyLan = true
                                     scope.launch {
-                                        safeSuspendCatching { settings = app.api.setLanSharing(on) }
-                                            .onFailure { errorMsg = it.message ?: "切换局域网共享失败" }
+                                        safeSuspendCatching {
+                                            val updated = app.api.setLanSharing(on)
+                                            settings = updated
+                                            app.uiCache.settingsSummary = updated
+                                            callerKeys = app.api.getCallerKeys().keys.also { app.uiCache.callerKeys = it }
+                                        }.onFailure { errorMsg = it.message ?: "切换局域网共享失败" }
                                         busyLan = false
                                     }
                                 },
@@ -224,9 +252,42 @@ fun GatewayLanScreen(
                                 colors = magpieSwitchColors(),
                             )
                         }
+                        if (!status.isRemote) {
+                            MagpieCardDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("允许远程控制本机看板 (:${status.webPort})", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = "开启后电脑或其他手机可通过带密钥的链接管理本机 Magpie",
+                                        color = c.muted,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = lanWebAccess,
+                                    onCheckedChange = { on ->
+                                        lanWebAccess = on
+                                        app.prefs.lanWebAccess = on
+                                        MagpieForegroundService.restart(context)
+                                        Toast.makeText(
+                                            context,
+                                            if (on) "已允许局域网远程看板，正在重启核心…" else "已收回远程看板为仅本机访问，正在重启核心…",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                    enabled = gatewayReady && !busyLan,
+                                    colors = magpieSwitchColors(),
+                                )
+                            }
+                        }
                         if (lanURLs.isNotEmpty()) {
                             MagpieCardDivider()
-                            lanURLs.forEach { url -> EndpointRow("LAN", url) }
+                            lanURLs.forEach { url -> EndpointRow("LAN 网关", url) }
+                        }
+                        if (lanWebLinks.isNotEmpty()) {
+                            MagpieCardDivider()
+                            lanWebLinks.forEach { link -> EndpointRow("远程看板", link) }
                         }
                         OutlinedButton(
                             onClick = onOpenQr,
@@ -236,6 +297,130 @@ fun GatewayLanScreen(
                             Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("展示网关二维码")
+                        }
+                    }
+                }
+            }
+
+            // Multi-device Magpie-to-Magpie interconnection (Phone ↔ PC and Phone ↔ Phone!)
+            item {
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("多端互通（电脑 / 手机）", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "通过 Remote Magpie 协议双向共享模型、路由组与配额，自动防环",
+                                    color = c.muted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+
+                        if (remotePeers.isNotEmpty()) {
+                            MagpieCardDivider()
+                            remotePeers.forEachIndexed { idx, peer ->
+                                if (idx > 0) MagpieCardDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(peer.label, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                            PillBadge(
+                                                text = if (peer.off) "已停用" else "${peer.exposed} 模型",
+                                                bg = if (peer.off) c.pill else c.greenSoft,
+                                                fg = if (peer.off) c.muted else c.green,
+                                            )
+                                        }
+                                        val peerAddr = peer.chat.ifBlank { peer.host }
+                                        if (peerAddr.isNotBlank()) {
+                                            Text(peerAddr, color = c.muted, fontSize = 11.5.sp, fontFamily = MagpieMono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { confirmRemovePeer = peer },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "断开", tint = c.red, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Button(
+                                onClick = { showConnectPeerDialog = true },
+                                enabled = gatewayReady && !busyPeer,
+                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("连接电脑/手机", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (!status.isRemote) {
+                                OutlinedButton(
+                                    onClick = {
+                                        busyPeer = true
+                                        scope.launch {
+                                            safeSuspendCatching {
+                                                var curSettings = settings
+                                                if (curSettings?.lan != true) {
+                                                    curSettings = app.api.setLanSharing(true)
+                                                    settings = curSettings
+                                                    app.uiCache.settingsSummary = curSettings
+                                                }
+                                                val keysResp = app.api.getCallerKeys()
+                                                callerKeys = keysResp.keys.also { app.uiCache.callerKeys = it }
+                                                val lanKey = keysResp.keys.firstOrNull { it.lan && !it.off }
+                                                    ?: keysResp.keys.firstOrNull { !it.off }
+                                                val secret = if (lanKey != null) {
+                                                    app.api.copyCallerKey(lanKey.id)
+                                                } else {
+                                                    val created = app.api.addCallerKey("peer-magpie")
+                                                    callerKeys = created.keys.also { app.uiCache.callerKeys = it }
+                                                    created.secret
+                                                }
+                                                val lanUrl = curSettings?.lanURLs.orEmpty().firstOrNull()
+                                                    ?: curSettings?.publicURL?.takeIf { it.isNotBlank() }
+                                                    ?: baseUrl
+                                                val devName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Magpie-Phone"
+                                                val peerLink = MagpiePeerLink.buildPeerLink(lanUrl, secret, devName)
+                                                Triple(peerLink, lanUrl, secret)
+                                            }.onSuccess { bundle ->
+                                                peerShareBundle = bundle
+                                                copyToClipboard(context, "Magpie Peer Link", bundle.first, "已复制本机互通口令（可发给另一台手机或电脑）")
+                                            }.onFailure { err ->
+                                                errorMsg = err.message ?: "生成互通口令失败"
+                                            }
+                                            busyPeer = false
+                                        }
+                                    },
+                                    enabled = gatewayReady && !busyPeer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (busyPeer) {
+                                        CircularProgressIndicator(strokeWidth = 1.6.dp, modifier = Modifier.size(14.dp))
+                                    } else {
+                                        Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("分享给其他设备", fontSize = 12.5.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -299,14 +484,14 @@ fun GatewayLanScreen(
                             Text("运行模式", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         }
                         SegmentedControl(
-                            options = listOf(RunMode.LOCAL to "本机运行", RunMode.REMOTE to "连接远程电脑"),
+                            options = listOf(RunMode.LOCAL to "本机运行", RunMode.REMOTE to "远程看板 (电脑/手机)"),
                             selected = selectedMode,
                             onSelect = { selectedMode = it },
                             compact = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (selectedMode == RunMode.LOCAL) {
-                            Text("在手机本地运行 Go 网关（${app.daemon.localGatewayUrl()}），离线可用。", color = c.muted, fontSize = 12.5.sp)
+                            Text("在手机本地运行 Go 网关（${app.daemon.localGatewayUrl()}），离线可用；如需调用电脑或其他手机的模型，请使用上方「多端互通」。", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
                             if (runMode != RunMode.LOCAL) {
                                 Button(
                                     onClick = {
@@ -321,6 +506,7 @@ fun GatewayLanScreen(
                                 ) { Text("切回本机模式") }
                             }
                         } else {
+                            Text("将本 App 变为远端电脑或另一台手机 Magpie 的完整控制看板（不启动本机网关）。", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
                             OutlinedTextField(
                                 value = remoteLinkInput,
                                 onValueChange = { remoteLinkInput = it },
@@ -428,6 +614,62 @@ fun GatewayLanScreen(
                 }) { Text("删除", color = c.red, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = { TextButton(onClick = { confirmDeleteKey = null }) { Text("取消", color = c.muted) } },
+        )
+    }
+
+    if (showConnectPeerDialog) {
+        ConnectPeerMagpieDialog(
+            busy = busyPeer,
+            onConnect = { payload ->
+                busyPeer = true
+                scope.launch {
+                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
+                        .onSuccess { resp ->
+                            remotePeers = resp.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
+                            showConnectPeerDialog = false
+                            Toast.makeText(context, "已连接对方 Magpie 并同步模型", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            errorMsg = err.message ?: "连接对方 Magpie 失败"
+                            Toast.makeText(context, "连接失败：${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    busyPeer = false
+                }
+            },
+            onDismiss = { if (!busyPeer) showConnectPeerDialog = false },
+        )
+    }
+
+    peerShareBundle?.let { (peerLink, lanUrl, secret) ->
+        QrCodeDialog(
+            title = "多端互通凭证",
+            payload = peerLink,
+            subtitle = "另一台手机：在「网关与局域网 → 连接电脑/手机」一键粘贴口令\n电脑 Magpie：添加 Remote magpie\n地址：$lanUrl\n密钥：$secret",
+            filePrefix = "magpie_peer",
+            onDismiss = { peerShareBundle = null },
+        )
+    }
+
+    confirmRemovePeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { confirmRemovePeer = null },
+            containerColor = c.card,
+            title = { Text("断开远程 Magpie", color = c.fg, fontWeight = FontWeight.SemiBold) },
+            text = { Text("确定断开与「${peer.label}」的模型互通？", color = c.fg2) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemovePeer = null
+                    scope.launch {
+                        safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.deleteProvider(peer.id) } }
+                            .onSuccess { resp ->
+                                remotePeers = resp.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
+                                Toast.makeText(context, "已断开 ${peer.label}", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { errorMsg = it.message }
+                    }
+                }) { Text("断开", color = c.red, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemovePeer = null }) { Text("取消", color = c.muted) } },
         )
     }
 }

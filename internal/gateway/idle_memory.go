@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,15 @@ import (
 // idleRelease is how long the gateway rests before that. A variable for the
 // tests: see TestMain.
 var idleRelease = 30 * time.Second
+
+func init() {
+	if runtime.GOOS == "android" {
+		// Keep parsed conversation caches and heap pages warm across normal
+		// 1-2 minute mobile chat pauses so turns don't pay FreeOSMemory page
+		// faults and full JSON re-parses right between user messages.
+		idleRelease = 2 * time.Minute
+	}
+}
 
 // idleMemory is a Server's release of idle memory: a test sets its rest
 // and counts its releases.

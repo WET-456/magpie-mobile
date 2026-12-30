@@ -902,12 +902,33 @@ function said(res, url) {
   return res
 }
 
+function replayableFetch(input, init) {
+  if (init?.signal?.aborted) return false
+  if (input instanceof Request && input.signal?.aborted) return false
+  const body = init && "body" in init ? init.body : input instanceof Request ? input.body : undefined
+  return body == null || !(body instanceof ReadableStream)
+}
+
+// bunFetchOnce replays once immediately on a fresh socket when a pooled
+// keep-alive socket closes before any response byte arrives (matching Go's
+// replayable transport), avoiding a 1s gateway retryPause on mobile NAT drops.
+async function bunFetchOnce(input, init) {
+  try {
+    return await bunFetch(input, init)
+  } catch (e) {
+    if (closedCodes.has(e?.code) && replayableFetch(input, init)) {
+      return await bunFetch(input, init)
+    }
+    throw e
+  }
+}
+
 async function hop(input, init) {
   const read = (res) => bodySaid(res, input)
-  if (init && "proxy" in init) return bunFetch(input, init).then(read, (e) => throwTLS(e, input))
+  if (init && "proxy" in init) return bunFetchOnce(input, init).then(read, (e) => throwTLS(e, input))
   const p = await proxyFor(input)
-  if (!p) return bunFetch(input, init).then(read, (e) => throwTLS(e, input))
-  return bunFetch(input, { ...init, proxy: p }).then(read, async (e) => {
+  if (!p) return bunFetchOnce(input, init).then(read, (e) => throwTLS(e, input))
+  return bunFetchOnce(input, { ...init, proxy: p }).then(read, async (e) => {
     if (e?.name === "AbortError" || init?.signal?.aborted) throw e
     const why = await proxyRefuses(p, input)
     if (why) throw Object.assign(new Error(`proxyconnect tcp: ${why}`), { code: e?.code, cause: e })

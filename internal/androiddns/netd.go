@@ -9,7 +9,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -40,32 +43,135 @@ var errNetd = errors.New("netd answered something unexpected")
 // the device makes. A socket that can't be opened is the dial's error, so
 // Go says why and tries its next server.
 func dialNetd(ctx context.Context, socket string) (net.Conn, error) {
-	var d net.Dialer
-	nc, err := d.DialContext(ctx, "unix", socket)
-	if err != nil {
-		return nil, err
+	return dialNetdCached(ctx, socket, nil)
+}
+
+// netdCache caches netd DNS responses in memory because Go's pure-Go
+// net.Resolver discards DNS TTLs and re-dials /dev/socket/dnsproxyd on
+// every connection. Entries are bounded and short-lived (60s positive,
+// 15s negative errNoData); transient netd errors are never cached.
+type netdCache struct {
+	mu         sync.Mutex
+	entries    map[netdCacheKey]netdCacheEntry
+	inflight   map[netdCacheKey]*netdInflight
+	everWorked atomic.Bool
+}
+
+type netdCacheKey struct {
+	name   string
+	family int
+}
+
+type netdCacheEntry struct {
+	addrs   []netip.Addr
+	noData  bool
+	expires time.Time
+}
+
+type netdInflight struct {
+	done  chan struct{}
+	addrs []netip.Addr
+	err   error
+}
+
+var (
+	netdPositiveTTL = 60 * time.Second
+	netdNegativeTTL = 15 * time.Second
+)
+
+const netdCacheMax = 256
+
+func newNetdCache() *netdCache {
+	return &netdCache{
+		entries:  make(map[netdCacheKey]netdCacheEntry),
+		inflight: make(map[netdCacheKey]*netdInflight),
+	}
+}
+
+func (c *netdCache) get(key netdCacheKey) ([]netip.Addr, error, bool) {
+	if c == nil {
+		return nil, nil, false
+	}
+	now := time.Now()
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	if ok && now.After(e.expires) {
+		delete(c.entries, key)
+		ok = false
+	}
+	c.mu.Unlock()
+	if !ok {
+		return nil, nil, false
+	}
+	if e.noData {
+		return nil, errNoData, true
+	}
+	return slices.Clone(e.addrs), nil, true
+}
+
+func (c *netdCache) put(key netdCacheKey, addrs []netip.Addr, err error) {
+	if c == nil {
+		return
+	}
+	if err != nil && !errors.Is(err, errNoData) {
+		return
+	}
+	ttl := netdPositiveTTL
+	noData := errors.Is(err, errNoData)
+	if noData {
+		ttl = netdNegativeTTL
+	}
+	c.mu.Lock()
+	if len(c.entries) >= netdCacheMax {
+		clear(c.entries)
+	}
+	c.entries[key] = netdCacheEntry{
+		addrs:   slices.Clone(addrs),
+		noData:  noData,
+		expires: time.Now().Add(ttl),
+	}
+	c.mu.Unlock()
+}
+
+func dialNetdCached(ctx context.Context, socket string, cache *netdCache) (net.Conn, error) {
+	var nc net.Conn
+	// Before the first successful lookup on this socket, dial eagerly so a
+	// missing or inaccessible socket surfaces immediately as the dial error.
+	if cache == nil || !cache.everWorked.Load() {
+		var d net.Dialer
+		var err error
+		nc, err = d.DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, err
+		}
 	}
 	client, server := net.Pipe()
-	go serveOne(ctx, server, nc)
+	go serveOne(ctx, server, nc, socket, cache)
 	return client, nil
 }
 
-// serveOne answers the one query Go writes to c, from netd at nc, and
-// closes both. Everything ends with ctx too: Go's exchange cancels it when
-// it gives up on the query.
-func serveOne(ctx context.Context, c, nc net.Conn) {
+// serveOne answers the one query Go writes to c, from netd (at nc or dialed
+// lazily on cache miss), and closes both. Everything ends with ctx too:
+// Go's exchange cancels it when it gives up on the query.
+func serveOne(ctx context.Context, c, nc net.Conn, socket string, cache *netdCache) {
 	defer c.Close()
-	defer nc.Close()
+	if nc != nil {
+		defer nc.Close()
+	}
 	stop := context.AfterFunc(ctx, func() {
 		c.Close()
-		nc.Close()
+		if nc != nil {
+			nc.Close()
+		}
 	})
 	defer stop()
 	dl, ok := ctx.Deadline()
 	if !ok {
 		dl = time.Now().Add(netdTimeout)
 	}
-	nc.SetDeadline(dl)
+	if nc != nil {
+		nc.SetDeadline(dl)
+	}
 	c.SetDeadline(dl)
 	var n [2]byte
 	if _, err := io.ReadFull(c, n[:]); err != nil {
@@ -76,13 +182,59 @@ func serveOne(ctx context.Context, c, nc net.Conn) {
 		return
 	}
 	a, err := answer(q, func(name string, family int) ([]netip.Addr, error) {
-		return netdLookup(nc, name, family)
+		key := netdCacheKey{name: strings.ToLower(name), family: family}
+		if addrs, cerr, hit := cache.get(key); hit {
+			return addrs, cerr
+		}
+		if cache != nil {
+			cache.mu.Lock()
+			if call, running := cache.inflight[key]; running {
+				cache.mu.Unlock()
+				select {
+				case <-call.done:
+					return slices.Clone(call.addrs), call.err
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			call := &netdInflight{done: make(chan struct{})}
+			cache.inflight[key] = call
+			cache.mu.Unlock()
+			addrs, lerr := lookupViaNetd(ctx, dl, nc, socket, name, family)
+			if lerr == nil || errors.Is(lerr, errNoData) {
+				cache.everWorked.Store(true)
+				cache.put(key, addrs, lerr)
+			}
+			call.addrs, call.err = addrs, lerr
+			close(call.done)
+			cache.mu.Lock()
+			delete(cache.inflight, key)
+			cache.mu.Unlock()
+			return slices.Clone(addrs), lerr
+		}
+		return lookupViaNetd(ctx, dl, nc, socket, name, family)
 	})
 	if err != nil {
 		return
 	}
 	out := binary.BigEndian.AppendUint16(nil, uint16(len(a)))
 	c.Write(append(out, a...))
+}
+
+func lookupViaNetd(ctx context.Context, dl time.Time, nc net.Conn, socket, name string, family int) ([]netip.Addr, error) {
+	if nc == nil {
+		var d net.Dialer
+		var err error
+		nc, err = d.DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, err
+		}
+		defer nc.Close()
+		stop := context.AfterFunc(ctx, func() { nc.Close() })
+		defer stop()
+		nc.SetDeadline(dl)
+	}
+	return netdLookup(nc, name, family)
 }
 
 // errNoData is a name with no address of the family asked: an empty

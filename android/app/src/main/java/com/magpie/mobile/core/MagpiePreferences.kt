@@ -101,16 +101,11 @@ class MagpiePreferences(context: Context) {
             sp.edit().putBoolean(KEY_WAKE_LOCK, value).apply()
         }
 
-    var autoStartOnBoot: Boolean
-        get() = sp.getBoolean(KEY_AUTO_START_BOOT, false)
+    /** When true, local `magpie serve --web` binds `0.0.0.0:<webPort>` (guarded by MAGPIE_WEB_KEY) for PC/Phone remote control. */
+    var lanWebAccess: Boolean
+        get() = sp.getBoolean(KEY_LAN_WEB_ACCESS, false)
         set(value) {
-            sp.edit().putBoolean(KEY_AUTO_START_BOOT, value).apply()
-        }
-
-    var lastBootStartStatus: String
-        get() = sp.getString(KEY_LAST_BOOT_STATUS, "") ?: ""
-        set(value) {
-            sp.edit().putString(KEY_LAST_BOOT_STATUS, value).apply()
+            sp.edit().putBoolean(KEY_LAN_WEB_ACCESS, value).apply()
         }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -268,8 +263,7 @@ class MagpiePreferences(context: Context) {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_LANG = "language"
         private const val KEY_WAKE_LOCK = "keep_wake_lock"
-        private const val KEY_AUTO_START_BOOT = "auto_start_boot"
-        private const val KEY_LAST_BOOT_STATUS = "last_boot_status"
+        private const val KEY_LAN_WEB_ACCESS = "lan_web_access"
         private const val KEY_TAB_ROUTING = "tab_show_routing"
         private const val KEY_TAB_PLUGINS = "tab_show_plugins"
         private const val KEY_TAB_MASKING = "tab_show_masking"

@@ -120,8 +120,6 @@ fun SettingsScreen(
 
     var portText by remember { mutableStateOf(app.prefs.gatewayPort.toString()) }
     var wakeLock by remember { mutableStateOf(app.prefs.keepWakeLock) }
-    var bootStart by remember { mutableStateOf(app.prefs.autoStartOnBoot) }
-    var lastBootStatus by remember { mutableStateOf(app.prefs.lastBootStartStatus) }
     var keepAlive by remember { mutableStateOf(KeepAliveHelper.check(context)) }
     var davSync by remember { mutableStateOf(app.uiCache.davSync) }
     var backupPass by remember { mutableStateOf("") }
@@ -136,7 +134,6 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 keepAlive = KeepAliveHelper.check(context)
-                lastBootStatus = app.prefs.lastBootStartStatus
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -204,7 +201,7 @@ fun SettingsScreen(
                     MagpieCardDivider(indentStart = 50.dp)
                     GroupedListRow(
                         title = "网关与局域网",
-                        subtitle = "接口地址 · 调用方密钥 · 远程看板",
+                        subtitle = "多端互通（电脑/手机）· 调用方密钥 · 远程看板",
                         icon = Icons.Outlined.Router,
                         trailingText = if (status.isRemote) "远程" else "本机",
                         onClick = onOpenGateway,
@@ -295,20 +292,6 @@ fun SettingsScreen(
                         },
                     )
                     MagpieCardDivider(indentStart = 16.dp)
-                    ToggleRow(
-                        title = "开机自启本机网关",
-                        subtitle = if (lastBootStatus.isNotBlank()) {
-                            "仅本机模式 · 上次记录：$lastBootStatus"
-                        } else {
-                            "需同时放行电池优化与下方厂商自启动，Android 14+ 否则可能被系统拦截"
-                        },
-                        checked = bootStart,
-                        onCheckedChange = {
-                            bootStart = it
-                            app.prefs.autoStartOnBoot = it
-                        },
-                    )
-                    MagpieCardDivider(indentStart = 16.dp)
                     GroupedListRow(
                         title = "忽略电池优化（推荐）",
                         subtitle = "防止切到 dsh-go 等客户端后系统冻结 127.0.0.1 端口",
@@ -328,8 +311,8 @@ fun SettingsScreen(
                     )
                     MagpieCardDivider(indentStart = 50.dp)
                     GroupedListRow(
-                        title = "厂商自启动与后台权限",
-                        subtitle = "小米 / OPPO / vivo / 华为 / 三星锁后台与开机自启直达",
+                        title = "后台运行与锁后台权限",
+                        subtitle = "小米 / OPPO / vivo / 华为 / 三星防杀后台直达",
                         icon = Icons.Outlined.RocketLaunch,
                         onClick = { KeepAliveHelper.openOemAutoStartSettings(context) },
                     )

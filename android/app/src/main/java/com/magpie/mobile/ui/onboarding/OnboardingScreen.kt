@@ -609,8 +609,8 @@ private fun PermissionsPage(
             MagpieCardDivider(indentStart = 54.dp)
             PermissionRow(
                 icon = Icons.Outlined.RocketLaunch,
-                title = "厂商自启动与锁后台",
-                subtitle = "小米 / OPPO / vivo / 华为 / 三星推荐开启",
+                title = "厂商后台保活与锁后台",
+                subtitle = "小米 / OPPO / vivo / 华为 / 三星防杀后台推荐设置",
                 granted = oemVisited,
                 grantedLabel = "已前往",
                 actionLabel = "去设置",

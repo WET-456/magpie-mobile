@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.R
 import com.magpie.mobile.agents.MobileAgentCatalog
 import com.magpie.mobile.data.RouteItem
+import com.magpie.mobile.data.RouteTry
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieIcon
 import com.magpie.mobile.ui.components.MagpieMenuAction
@@ -702,6 +703,15 @@ fun RouteDetailSheet(
                                 }
                                 Text(meta, color = c.muted, fontSize = 11.5.sp, fontFamily = MagpieMono)
                             }
+                            val netSummary = formatTryNetSummary(tr)
+                            if (netSummary.isNotBlank()) {
+                                Text(
+                                    text = netSummary,
+                                    color = c.muted,
+                                    fontSize = 11.sp,
+                                    fontFamily = MagpieMono,
+                                )
+                            }
                             if (tr.error.isNotBlank() || tr.fail.isNotBlank()) {
                                 Text(
                                     text = tr.error.ifBlank { failWordZh(tr.fail, tr.status) },
@@ -745,6 +755,30 @@ private fun formatDayLabelZh(ymd: String): String {
         DayOfWeek.SUNDAY -> "周日"
     }
     return "${date.monthValue}月${date.dayOfMonth}日 $dow"
+}
+
+internal fun formatTryNetSummary(tr: RouteTry): String {
+    val net = tr.net
+    if (net == null) {
+        return when (tr.sentBy) {
+            "plugin" -> "插件直连 · 首字含网络与厂商推理耗时"
+            "claude" -> "Claude CLI · 首字含客户端与厂商耗时"
+            else -> ""
+        }
+    }
+    fun fmtMs(ms: Double): String = if (ms >= 1000.0) String.format("%.2fs", ms / 1000.0) else "${ms.toInt()}ms"
+    val parts = mutableListOf<String>()
+    if (net.own >= 0.5) parts.add("网关 ${fmtMs(net.own)}")
+    if (net.reused) {
+        parts.add("连接复用")
+    } else {
+        if (net.dns >= 0.5) parts.add("DNS ${fmtMs(net.dns)}")
+        if (net.connect >= 0.5) parts.add("TCP ${fmtMs(net.connect)}")
+        if (net.tls >= 0.5) parts.add("TLS ${fmtMs(net.tls)}")
+    }
+    if (net.send >= 0.5) parts.add("发送 ${fmtMs(net.send)}")
+    if (net.wait >= 0.5) parts.add("厂商等待 ${fmtMs(net.wait)}")
+    return parts.joinToString(" · ")
 }
 
 /** Grouped-card segment corner radius helper so adjacent LazyColumn items form one crisp card. */

@@ -547,6 +547,22 @@ data class RouteRest(
 )
 
 @Serializable
+data class RouteTryNet(
+    val own: Double = 0.0,
+    val before: Double = 0.0,
+    val asks: Int = 0,
+    val pool: Double = 0.0,
+    val dns: Double = 0.0,
+    val connect: Double = 0.0,
+    val tls: Double = 0.0,
+    val reused: Boolean = false,
+    val send: Double = 0.0,
+    val up: Double = 0.0,
+    val wait: Double = 0.0,
+    val head: Double = 0.0,
+)
+
+@Serializable
 data class RouteTry(
     val id: String = "",
     val model: String = "",
@@ -567,6 +583,8 @@ data class RouteTry(
     val fail: String = "",
     val rest: RouteRest? = null,
     val again: Long = 0,
+    val sentBy: String = "",
+    val net: RouteTryNet? = null,
 )
 
 @Serializable

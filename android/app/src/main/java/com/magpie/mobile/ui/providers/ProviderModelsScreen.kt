@@ -1,19 +1,27 @@
 package com.magpie.mobile.ui.providers
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,6 +38,8 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Refresh
@@ -59,9 +70,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -116,13 +131,6 @@ private enum class StreamModeChoice(val label: String) {
 }
 
 private val EFFORT_LEVELS = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
-private val API_CHOICES = listOf(
-    "" to "自动",
-    "chat" to "OpenAI Chat",
-    "responses" to "Responses",
-    "anthropic" to "Anthropic",
-    "gemini" to "Gemini",
-)
 private val CONTEXT_PRESETS = listOf(32_000 to "32K", 64_000 to "64K", 128_000 to "128K", 200_000 to "200K", 1_000_000 to "1M")
 private val OUTPUT_PRESETS = listOf(4_096 to "4K", 8_192 to "8K", 16_384 to "16K", 32_768 to "32K", 65_536 to "64K")
 
@@ -1286,7 +1294,6 @@ private fun SingleModelSettingsSheet(
 
     var displayName by remember(model.id) { mutableStateOf(if (model.default.isNotBlank()) model.name else "") }
     var remapId by remember(model.id) { mutableStateOf("") }
-    var selectedApi by remember(model.id) { mutableStateOf(model.api) }
     var contextText by remember(model.id) {
         mutableStateOf((provider.contexts[model.id] ?: 0).let { if (it > 0) it.toString() else "" })
     }
@@ -1325,28 +1332,38 @@ private fun SingleModelSettingsSheet(
 
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val hasAdvancedValue = systemPrompt.isNotBlank() ||
+        proxy.isNotBlank() ||
+        upstream.isNotBlank() ||
+        headersText.isNotBlank()
+    var advancedExpanded by remember(model.id) { mutableStateOf(hasAdvancedValue) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.bg,
         contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Sticky compact header: title + model ID + single-model speed test pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = model.name.ifBlank { model.id },
                         color = c.fg,
-                        fontSize = 17.5.sp,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1354,41 +1371,51 @@ private fun SingleModelSettingsSheet(
                     Text(
                         text = "${provider.id}/${model.id}",
                         color = c.muted,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontFamily = MagpieMono,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            testing = true
-                            safeSuspendCatching { onTestModel() }
-                                .onSuccess { r ->
-                                    val first = r.results.firstOrNull()
-                                    val ok = first?.ok == true
-                                    val label = if (ok) {
-                                        val ms = first?.ms ?: 0L
-                                        if (ms > 0L) "响应正常 · ${ms}ms" else "响应正常"
-                                    } else {
-                                        first?.error?.ifBlank { null } ?: "测试失败"
-                                    }
-                                    testResult = ok to label
-                                }
-                                .onFailure { testResult = false to (it.message ?: "测试失败") }
-                            testing = false
-                        }
-                    },
-                    enabled = !testing && !busy,
+                Spacer(Modifier.width(10.dp))
+                Surface(
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp),
+                    color = c.card,
+                    border = BorderStroke(0.7.dp, c.line),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = !testing && !busy) {
+                            scope.launch {
+                                testing = true
+                                safeSuspendCatching { onTestModel() }
+                                    .onSuccess { r ->
+                                        val first = r.results.firstOrNull()
+                                        val ok = first?.ok == true
+                                        val label = if (ok) {
+                                            val ms = first?.ms ?: 0L
+                                            if (ms > 0L) "响应正常 · ${ms}ms" else "响应正常"
+                                        } else {
+                                            first?.error?.ifBlank { null } ?: "测试失败"
+                                        }
+                                        testResult = ok to label
+                                    }
+                                    .onFailure { testResult = false to (it.message ?: "测试失败") }
+                                testing = false
+                            }
+                        },
                 ) {
-                    if (testing) CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(13.dp))
-                    else Icon(Icons.Outlined.NetworkCheck, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("单模型测速", fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (testing) {
+                            CircularProgressIndicator(strokeWidth = 1.6.dp, color = c.accent, modifier = Modifier.size(12.dp))
+                        } else {
+                            Icon(Icons.Outlined.NetworkCheck, contentDescription = null, tint = c.fg2, modifier = Modifier.size(14.dp))
+                        }
+                        Text("测速", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
 
@@ -1396,276 +1423,370 @@ private fun SingleModelSettingsSheet(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (ok) c.greenSoft else c.redSoft,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
                 ) {
                     Text(
                         text = msg,
                         color = if (ok) c.green else c.red,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontFamily = MagpieMono,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
             }
 
-            // Name & ID remap
-            SectionHeaderText("基础标识")
-            OutlinedTextField(
-                value = displayName,
-                onValueChange = { displayName = it },
-                label = { Text("自定义显示名（留空使用原名 ${model.default.ifBlank { model.name }}）", fontSize = 12.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = remapId,
-                onValueChange = { remapId = it },
-                label = { Text("重映射暴露 ID（可选，留空保持 ${model.id}）", fontSize = 12.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            // Wire API protocol
-            SectionHeaderText("上游接口协议（中转站多协议适配）")
-            val configuredApis = remember(provider.speaks) {
-                provider.speaks.map { it.lowercase() }.toSet()
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // Scrollable grouped hairline cards
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                API_CHOICES.forEach { (apiVal, label) ->
-                    val available = apiVal.isBlank() ||
-                        provider.isSubscription ||
-                        configuredApis.isEmpty() ||
-                        apiVal in configuredApis ||
-                        selectedApi == apiVal
-                    FilterChip(
-                        selected = selectedApi == apiVal,
-                        onClick = { selectedApi = apiVal },
-                        enabled = available,
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.accentSoft,
-                            selectedLabelColor = c.accent,
-                        ),
+                // Card 1: Basic identity
+                MagpieCard(cornerRadius = 18.dp) {
+                    CompactInlineField(
+                        label = "显示名",
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        placeholder = model.default.ifBlank { model.name },
+                    )
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                    CompactInlineField(
+                        label = "暴露 ID",
+                        value = remapId,
+                        onValueChange = { remapId = it },
+                        placeholder = model.id,
+                        mono = true,
                     )
                 }
-            }
-            if (!provider.isSubscription && configuredApis.isNotEmpty() && configuredApis.size < 4) {
-                Text(
-                    text = "当前已配置端点：${provider.speaks.joinToString(" / ")}；如需切换其他协议，请先在「接口与高级」填写对应 URL。",
-                    color = c.muted,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                )
-            }
 
-            // Context / Output / Compact token limits
-            SectionHeaderText("窗口与输出上限（留空跟随上游默认）")
-            OutlinedTextField(
-                value = contextText,
-                onValueChange = { contextText = it.filter(Char::isDigit) },
-                label = {
-                    val hint = if (model.listed > 0) "默认 ${model.listed}" else if (model.context > 0) "当前 ${model.context}" else "上游默认"
-                    Text("上下文窗口 Context Tokens（$hint）", fontSize = 12.sp)
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CONTEXT_PRESETS.forEach { (value, label) ->
-                    FilterChip(
-                        selected = contextText == value.toString(),
-                        onClick = { contextText = if (contextText == value.toString()) "" else value.toString() },
-                        label = { Text(label, fontSize = 11.5.sp) },
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = outputText,
-                onValueChange = { outputText = it.filter(Char::isDigit) },
-                label = {
-                    val hint = if (model.listedOutput > 0) "默认 ${model.listedOutput}" else if (model.output > 0) "当前 ${model.output}" else "上游默认"
-                    Text("最大输出 Max Output Tokens（$hint）", fontSize = 12.sp)
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OUTPUT_PRESETS.forEach { (value, label) ->
-                    FilterChip(
-                        selected = outputText == value.toString(),
-                        onClick = { outputText = if (outputText == value.toString()) "" else value.toString() },
-                        label = { Text(label, fontSize = 11.5.sp) },
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = compactText,
-                onValueChange = { compactText = it.filter(Char::isDigit) },
-                label = { Text("自动压缩触发阈值 Compact At（可选，Tokens）", fontSize = 12.sp) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            // Vision & Reasoning Efforts
-            SectionHeaderText("多模态视觉与思考档位")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(null to "跟随默认", true to "支持图片", false to "禁发图片").forEach { (choice, label) ->
-                    FilterChip(
-                        selected = imagesChoice == choice,
-                        onClick = { imagesChoice = choice },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.accentSoft,
-                            selectedLabelColor = c.accent,
-                        ),
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = c.card2,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("关闭思考请求 (reasonless)", color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("不向上游发送 reasoning_effort / thinking 参数", color = c.muted, fontSize = 11.5.sp)
+                // Card 2: Context / Max Output / Compact Limits
+                MagpieCard(cornerRadius = 18.dp) {
+                    val ctxHint = when {
+                        model.listed > 0 -> "默认 ${model.listed}"
+                        model.context > 0 -> "当前 ${model.context}"
+                        else -> "上游默认"
                     }
-                    Switch(
-                        checked = reasonless,
-                        onCheckedChange = { reasonless = it },
-                        colors = magpieSwitchColors(),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        CompactInlineField(
+                            label = "上下文",
+                            value = contextText,
+                            onValueChange = { contextText = it.filter(Char::isDigit) },
+                            placeholder = ctxHint,
+                            mono = true,
+                            keyboardType = KeyboardType.Number,
+                            verticalPadding = 9.dp,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            CONTEXT_PRESETS.forEach { (value, label) ->
+                                val vStr = value.toString()
+                                CompactPillChip(
+                                    label = label,
+                                    selected = contextText == vStr,
+                                    mono = true,
+                                    small = true,
+                                    onClick = { contextText = if (contextText == vStr) "" else vStr },
+                                )
+                            }
+                        }
+                    }
+
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+
+                    val outHint = when {
+                        model.listedOutput > 0 -> "默认 ${model.listedOutput}"
+                        model.output > 0 -> "当前 ${model.output}"
+                        else -> "上游默认"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        CompactInlineField(
+                            label = "最大输出",
+                            value = outputText,
+                            onValueChange = { outputText = it.filter(Char::isDigit) },
+                            placeholder = outHint,
+                            mono = true,
+                            keyboardType = KeyboardType.Number,
+                            verticalPadding = 9.dp,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            OUTPUT_PRESETS.forEach { (value, label) ->
+                                val vStr = value.toString()
+                                CompactPillChip(
+                                    label = label,
+                                    selected = outputText == vStr,
+                                    mono = true,
+                                    small = true,
+                                    onClick = { outputText = if (outputText == vStr) "" else vStr },
+                                )
+                            }
+                        }
+                    }
+
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+
+                    CompactInlineField(
+                        label = "压缩阈值",
+                        value = compactText,
+                        onValueChange = { compactText = it.filter(Char::isDigit) },
+                        placeholder = "可选 · 自动压缩 Tokens",
+                        mono = true,
+                        keyboardType = KeyboardType.Number,
                     )
                 }
-            }
 
-            if (!reasonless) {
-                Text("允许暴露的推理档位（不选则跟随默认）：", color = c.muted, fontSize = 11.5.sp)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    EFFORT_LEVELS.forEach { lvl ->
-                        val picked = lvl in selectedEfforts
-                        FilterChip(
-                            selected = picked,
-                            onClick = {
-                                selectedEfforts = if (picked) selectedEfforts - lvl else selectedEfforts + lvl
-                            },
-                            label = { Text(lvl, fontSize = 11.5.sp, fontFamily = MagpieMono) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = c.accentSoft,
-                                selectedLabelColor = c.accent,
-                            ),
+                // Card 3: Vision & Reasoning Efforts
+                MagpieCard(cornerRadius = 18.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("图片视觉", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(null to "默认", true to "支持", false to "禁用").forEach { (choice, label) ->
+                                CompactPillChip(
+                                    label = label,
+                                    selected = imagesChoice == choice,
+                                    onClick = { imagesChoice = choice },
+                                )
+                            }
+                        }
+                    }
+
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { reasonless = !reasonless }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("关闭思考 (reasonless)", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("不发送 reasoning_effort / thinking 参数", color = c.muted, fontSize = 11.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = reasonless,
+                            onCheckedChange = { reasonless = it },
+                            colors = magpieSwitchColors(),
+                        )
+                    }
+
+                    if (!reasonless) {
+                        MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("推理档位", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.weight(1f))
+                                Text("不选则跟随默认", color = c.muted, fontSize = 11.sp)
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                EFFORT_LEVELS.forEach { lvl ->
+                                    val picked = lvl in selectedEfforts
+                                    CompactPillChip(
+                                        label = lvl,
+                                        selected = picked,
+                                        mono = true,
+                                        onClick = {
+                                            selectedEfforts = if (picked) selectedEfforts - lvl else selectedEfforts + lvl
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Card 4: Compact 2x2 Pricing Override Grid
+                MagpieCard(cornerRadius = 18.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("定价覆盖", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.weight(1f))
+                        Text("美元 / 1M Tokens", color = c.muted, fontSize = 11.sp)
+                    }
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        CompactPriceCell(
+                            label = "输入",
+                            value = inputPrice,
+                            onValueChange = { inputPrice = it },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(vertical = 8.dp)
+                                .width(0.6.dp)
+                                .background(c.line),
+                        )
+                        CompactPriceCell(
+                            label = "输出",
+                            value = outputPrice,
+                            onValueChange = { outputPrice = it },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        CompactPriceCell(
+                            label = "缓存读",
+                            value = cacheReadPrice,
+                            onValueChange = { cacheReadPrice = it },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(vertical = 8.dp)
+                                .width(0.6.dp)
+                                .background(c.line),
+                        )
+                        CompactPriceCell(
+                            label = "缓存写",
+                            value = cacheWritePrice,
+                            onValueChange = { cacheWritePrice = it },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
+
+                // Card 5: Collapsible Advanced Overrides
+                MagpieCard(cornerRadius = 18.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { advancedExpanded = !advancedExpanded }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("高级覆盖", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("System Prompt · 独立代理 · 自定义请求头", color = c.muted, fontSize = 11.sp)
+                        }
+                        if (hasAdvancedValue) {
+                            PillBadge("已配置", bg = c.accentSoft, fg = c.accent)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Icon(
+                            imageVector = if (advancedExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (advancedExpanded) "收起" else "展开",
+                            tint = c.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column {
+                            MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                            CompactMultilineField(
+                                label = "System Prompt",
+                                value = systemPrompt,
+                                onValueChange = { systemPrompt = it },
+                                placeholder = "留空使用默认系统提示词",
+                            )
+                            MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                            CompactInlineField(
+                                label = "独立代理",
+                                value = proxy,
+                                onValueChange = { proxy = it },
+                                placeholder = "留空跟随供应商，direct 为直连",
+                                mono = true,
+                            )
+                            if (provider.picksUpstream || upstream.isNotBlank()) {
+                                MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                                CompactInlineField(
+                                    label = "上游路由",
+                                    value = upstream,
+                                    onValueChange = { upstream = it },
+                                    placeholder = "OpenRouter Upstream",
+                                    mono = true,
+                                )
+                            }
+                            if (!provider.isSubscription || provider.takesModelHeaders || headersText.isNotBlank()) {
+                                MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
+                                CompactMultilineField(
+                                    label = "自定义请求头",
+                                    value = headersText,
+                                    onValueChange = { headersText = it },
+                                    placeholder = "每行一条 Key: Value",
+                                    mono = true,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            // Custom pricing (huge for relays!)
-            SectionHeaderText("单模型定价覆盖（美元 / 1M Tokens，中转站校准）")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = inputPrice,
-                    onValueChange = { inputPrice = it },
-                    label = { Text("输入价", fontSize = 11.5.sp) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = outputPrice,
-                    onValueChange = { outputPrice = it },
-                    label = { Text("输出价", fontSize = 11.5.sp) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = cacheReadPrice,
-                    onValueChange = { cacheReadPrice = it },
-                    label = { Text("缓存读价", fontSize = 11.5.sp) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = cacheWritePrice,
-                    onValueChange = { cacheWritePrice = it },
-                    label = { Text("缓存写价", fontSize = 11.5.sp) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // Advanced per-model overrides
-            SectionHeaderText("高级覆盖（System Prompt / 代理 / 自定义请求头）")
-            OutlinedTextField(
-                value = systemPrompt,
-                onValueChange = { systemPrompt = it },
-                label = { Text("单模型 System Prompt（可选）", fontSize = 12.sp) },
-                minLines = 2,
-                maxLines = 4,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
+            // Pinned compact action footer
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(c.line),
             )
-            OutlinedTextField(
-                value = proxy,
-                onValueChange = { proxy = it },
-                label = { Text("单模型独立代理（留空跟随供应商，direct 为直连）", fontSize = 12.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (provider.picksUpstream || upstream.isNotBlank()) {
-                OutlinedTextField(
-                    value = upstream,
-                    onValueChange = { upstream = it },
-                    label = { Text("指定上游路由 (OpenRouter Upstream)", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(13.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (!provider.isSubscription || provider.takesModelHeaders || headersText.isNotBlank()) {
-                OutlinedTextField(
-                    value = headersText,
-                    onValueChange = { headersText = it },
-                    label = { Text("单模型自定义请求头（每行 Key: Value）", fontSize = 12.sp) },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(13.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.bg)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 OutlinedButton(
                     onClick = {
@@ -1685,10 +1806,18 @@ private fun SingleModelSettingsSheet(
                         onSave(resetPref, 0, 0, 0)
                     },
                     enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    border = BorderStroke(0.8.dp, c.line),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = c.card,
+                        contentColor = c.fg2,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp),
                 ) {
-                    Text("恢复默认", fontSize = 13.sp)
+                    Text("恢复默认", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 Button(
                     onClick = {
@@ -1700,7 +1829,6 @@ private fun SingleModelSettingsSheet(
                         val pref = ProviderModelEditMath.buildModelPrefJson(
                             displayName = displayName,
                             remapId = remapId.trim().takeIf { it.isNotBlank() && it != model.id },
-                            api = selectedApi,
                             imagesChoice = imagesChoice,
                             resetImagesToVendor = imagesChoice == null && model.imageSet,
                             efforts = if (!reasonless) selectedEfforts.toList() else null,
@@ -1726,14 +1854,220 @@ private fun SingleModelSettingsSheet(
                         )
                     },
                     enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                    modifier = Modifier.weight(1.4f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1.45f)
+                        .height(42.dp),
                 ) {
                     Text("保存模型设置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactInlineField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    mono: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    verticalPadding: androidx.compose.ui.unit.Dp = 11.dp,
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = c.fg,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(66.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = c.faint,
+                    fontSize = 12.5.sp,
+                    fontFamily = if (mono) MagpieMono else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                cursorBrush = SolidColor(c.accent),
+                textStyle = TextStyle(
+                    color = c.fg,
+                    fontSize = 12.5.sp,
+                    fontFamily = if (mono) MagpieMono else null,
+                    textAlign = TextAlign.End,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactMultilineField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    mono: Boolean = false,
+) {
+    val c = MagpieTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(label, color = c.fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.bg)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .heightIn(min = 44.dp),
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = c.faint,
+                    fontSize = 12.sp,
+                    fontFamily = if (mono) MagpieMono else null,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                minLines = 2,
+                maxLines = 4,
+                cursorBrush = SolidColor(c.accent),
+                textStyle = TextStyle(
+                    color = c.fg,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontFamily = if (mono) MagpieMono else null,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactPriceCell(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = c.fg2,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(42.dp),
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = "默认",
+                    color = c.faint,
+                    fontSize = 12.sp,
+                    fontFamily = MagpieMono,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                cursorBrush = SolidColor(c.accent),
+                textStyle = TextStyle(
+                    color = c.fg,
+                    fontSize = 12.5.sp,
+                    fontFamily = MagpieMono,
+                    textAlign = TextAlign.End,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactPillChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    mono: Boolean = false,
+    small: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val bg = when {
+        !enabled -> c.card2
+        selected -> c.accentSoft
+        else -> c.pill
+    }
+    val fg = when {
+        !enabled -> c.faint
+        selected -> c.accent
+        else -> c.fg2
+    }
+    Surface(
+        shape = CircleShape,
+        color = bg,
+        border = if (selected) BorderStroke(0.7.dp, c.accent.copy(alpha = 0.35f)) else null,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = if (small) 11.sp else 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontFamily = if (mono) MagpieMono else null,
+            maxLines = 1,
+            modifier = Modifier.padding(
+                horizontal = if (small) 9.dp else 10.dp,
+                vertical = if (small) 4.dp else 5.dp,
+            ),
+        )
     }
 }
 

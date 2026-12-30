@@ -47,6 +47,7 @@ class PluginRow(
     val categoryMask: Int,
     val sourceMask: Int,
     val desktopOnly: Boolean,
+    val desktopReason: String? = null,
     val stat: PluginCountStat?,
     val entry: PluginEntryItem?,
     val action: PluginCardAction,
@@ -319,6 +320,7 @@ class PluginCatalogIndex(
                     }
                 }.lowercase()
 
+                val desktopReason = PluginFilterPolicy.desktopReason(l)
                 val row = PluginRow(
                     listing = l,
                     key = "l:$pkgRaw",
@@ -327,7 +329,8 @@ class PluginCatalogIndex(
                     kind = kind,
                     categoryMask = catMask,
                     sourceMask = srcMask,
-                    desktopOnly = PluginFilterPolicy.classifyListing(l) == MobilePluginTier.DESKTOP_OR_AGENT,
+                    desktopOnly = desktopReason != null,
+                    desktopReason = desktopReason,
                     stat = stat,
                     entry = entry,
                     action = action,

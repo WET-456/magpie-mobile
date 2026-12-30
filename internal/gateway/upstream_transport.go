@@ -20,6 +20,21 @@ import (
 // system's roots, but for a test trusting its own server.
 var upstreamTLS *tls.Config
 
+// upstreamTLSSessions enables TLS 1.3 / 1.2 session resumption across
+// reconnects so mobile NAT drops and idle evictions avoid a full handshake.
+var upstreamTLSSessions = tls.NewLRUClientSessionCache(128)
+
+func upstreamTLSConfig() *tls.Config {
+	if upstreamTLS != nil {
+		cfg := upstreamTLS.Clone()
+		if cfg.ClientSessionCache == nil {
+			cfg.ClientSessionCache = upstreamTLSSessions
+		}
+		return cfg
+	}
+	return &tls.Config{ClientSessionCache: upstreamTLSSessions}
+}
+
 // upstreamTransport is the gateway's transport to the vendors: a provider
 // with a proxy of its own is sent through a transport kept for that proxy
 // (#237), and the ChatGPT backend over HTTP/1.1 (netproxy.HTTP1), a
@@ -82,13 +97,19 @@ func vendorTransport(wait time.Duration) *http.Transport {
 }
 
 func plainVendorTransport(wait time.Duration) *http.Transport {
+	d := &net.Dialer{
+		Timeout:       30 * time.Second,
+		KeepAlive:     20 * time.Second,
+		FallbackDelay: 100 * time.Millisecond,
+	}
 	return &http.Transport{
 		Proxy:                 netproxy.Func,
+		DialContext:           d.DialContext,
 		ResponseHeaderTimeout: wait,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       120 * time.Second,
 		ForceAttemptHTTP2:     true,
-		TLSClientConfig:       upstreamTLS,
+		TLSClientConfig:       upstreamTLSConfig(),
 	}
 }
 

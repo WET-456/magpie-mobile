@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
@@ -74,7 +75,9 @@ import com.magpie.mobile.data.ProviderItem
 import com.magpie.mobile.data.SubscriptionQuotaItem
 import com.magpie.mobile.plugins.QuotaPaceMath
 import com.magpie.mobile.ui.theme.MagpieMono
+import com.magpie.mobile.core.MagpiePeerLink
 import com.magpie.mobile.ui.auth.SignInTarget
+import com.magpie.mobile.ui.hub.ConnectPeerMagpieDialog
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
@@ -670,6 +673,8 @@ private fun AddProviderSheet(
     var presetQuery by remember { mutableStateOf("") }
     var selectedPreset by remember { mutableStateOf<PresetItem?>(null) }
     var showCustomDialog by remember { mutableStateOf(false) }
+    var showPeerDialog by remember { mutableStateOf(false) }
+    var connectingPeer by remember { mutableStateOf(false) }
 
     val filteredPresets = remember(presets, presetQuery) {
         if (presetQuery.isBlank()) presets
@@ -790,6 +795,28 @@ private fun AddProviderSheet(
                 }
             }
 
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = c.card2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { showPeerDialog = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("连接另一台 Magpie（电脑 / 手机互通）", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("同步对方全部模型、路由组与配额，支持手机连电脑及手机互连", color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(17.dp))
+                }
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 SectionHeaderText("API Key 预设 (${presets.size})", modifier = Modifier.weight(1f))
                 TextButton(
@@ -816,7 +843,13 @@ private fun AddProviderSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(13.dp))
-                                    .clickable { selectedPreset = preset },
+                                    .clickable {
+                                        if (preset.id == MagpiePeerLink.REMOTE_MAGPIE_PRESET) {
+                                            showPeerDialog = true
+                                        } else {
+                                            selectedPreset = preset
+                                        }
+                                    },
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -893,6 +926,26 @@ private fun AddProviderSheet(
                         .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                 }
             },
+        )
+    }
+
+    if (showPeerDialog) {
+        ConnectPeerMagpieDialog(
+            busy = connectingPeer,
+            onConnect = { payload ->
+                connectingPeer = true
+                scope.launch {
+                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
+                        .onSuccess {
+                            showPeerDialog = false
+                            Toast.makeText(context, "已连接对方 Magpie 并同步模型", Toast.LENGTH_SHORT).show()
+                            onProviderSaved(it)
+                        }
+                        .onFailure { Toast.makeText(context, "连接失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                    connectingPeer = false
+                }
+            },
+            onDismiss = { if (!connectingPeer) showPeerDialog = false },
         )
     }
 }

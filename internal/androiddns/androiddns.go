@@ -75,12 +75,13 @@ func serversIn(conf string) []string {
 // A query for any other address is dialled as Go asked it.
 func Dial(netd string, servers []string) func(ctx context.Context, network, address string) (net.Conn, error) {
 	var d net.Dialer
+	cache := newNetdCache()
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		switch to := upstreamFor(netd, servers, address); {
 		case to == "":
 			return d.DialContext(ctx, network, address)
 		case to == netd:
-			return dialNetd(ctx, netd)
+			return dialNetdCached(ctx, netd, cache)
 		default:
 			return d.DialContext(ctx, network, to)
 		}

@@ -45,7 +45,10 @@ func caEnv(env []string, dir string) []string {
 		out = append(out, "NODE_USE_SYSTEM_CA=1")
 	}
 	if !envSet(env, "NODE_EXTRA_CA_CERTS") {
-		if p := systemCAFile(); p != "" {
+		// On Android, Bun 1.5.0 reads SSL_CERT_FILE via NODE_USE_SYSTEM_CA=1;
+		// setting NODE_EXTRA_CA_CERTS to the same bundle makes Bun parse all
+		// ~150+ exported root certs twice on every host start.
+		if p := systemCAFile(); p != "" && !(runtime.GOOS == "android" && p == os.Getenv("SSL_CERT_FILE")) {
 			out = append(out, "NODE_EXTRA_CA_CERTS="+bunReadable(p, dir, runtime.GOOS))
 		}
 	}
