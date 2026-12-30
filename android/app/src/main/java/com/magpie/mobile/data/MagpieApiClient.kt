@@ -490,6 +490,28 @@ class MagpieApiClient(
         )
     }
 
+    suspend fun setAccountDailyCheckin(key: String, on: Boolean) {
+        val body = buildJsonObject {
+            put("key", key)
+            put("on", on)
+        }
+        postText("/api/settings/checkin-account", body.toString())
+    }
+
+    suspend fun getPluginCounts(): PluginCountsResponse =
+        json.decodeFromString(PluginCountsResponse.serializer(), getText("/api/plugins/counts"))
+
+    suspend fun likePlugin(name: String, on: Boolean): PluginLikeResponse {
+        val body = buildJsonObject {
+            put("name", name)
+            put("on", on)
+        }
+        return json.decodeFromString(
+            PluginLikeResponse.serializer(),
+            postText("/api/plugins/like", body.toString()),
+        )
+    }
+
     suspend fun keysAction(
         action: String,
         providerId: String,

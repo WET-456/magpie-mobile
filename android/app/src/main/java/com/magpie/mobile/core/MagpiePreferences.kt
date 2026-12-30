@@ -196,6 +196,12 @@ class MagpiePreferences(context: Context) {
         sp.edit().putLong("agent_synced_at_$agentId", millis).apply()
     }
 
+    var onboardingDone: Boolean
+        get() = sp.getBoolean(KEY_ONBOARDING_DONE, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
+        }
+
     fun isAgentEnabled(agentId: String): Boolean =
         agentId in _pinnedAgentIds.value && agentId !in _disabledAgentIds.value
 
@@ -240,5 +246,6 @@ class MagpiePreferences(context: Context) {
         private const val KEY_SHOW_DESKTOP_PLUGINS = "show_desktop_agent_plugins"
         private const val KEY_PINNED_AGENTS = "pinned_home_agents"
         private const val KEY_DISABLED_AGENTS = "disabled_home_agents"
+        private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     }
 }

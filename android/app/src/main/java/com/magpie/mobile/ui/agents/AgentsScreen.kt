@@ -50,7 +50,9 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -164,6 +166,7 @@ fun AgentsScreen(
     var modelPickerTarget by remember { mutableStateOf<MobileAgentSpec?>(null) }
     var connectingAgentId by remember { mutableStateOf<String?>(null) }
     var pendingSafAgent by remember { mutableStateOf<DetectedMobileAgent?>(null) }
+    var autoConnectAlert by remember { mutableStateOf<Pair<DetectedMobileAgent, AutoConnectOutcome>?>(null) }
     var syncVersion by remember { mutableIntStateOf(0) }
 
     var selectedModels by remember {
@@ -192,6 +195,38 @@ fun AgentsScreen(
             servedModels = cache.servedModels
             selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
             syncVersion++
+        }
+    }
+
+    fun enableAndAutoConnect(item: DetectedMobileAgent) {
+        app.prefs.setAgentHomeActive(item.spec.id, true)
+        if (!gatewayReady) {
+            autoConnectAlert = item to AutoConnectOutcome(
+                ok = false,
+                needsManual = true,
+                headline = "本机网关尚未就绪",
+                detail = "已将「${item.spec.name}」加入主页，待网关启动完成后可一键同步或手动接入。",
+            )
+            return
+        }
+        scope.launch {
+            connectingAgentId = item.spec.id
+            val exposed = modelOptions.map { it.id }.filterNot { it.startsWith("group/") }
+            val res = MobileAgentAutoConnector.autoConnectOnEnable(
+                context = context,
+                app = app,
+                agent = item,
+                gatewayUrl = status.gatewayUrl,
+                selectedModel = selectedModels[item.spec.id].orEmpty(),
+                exposedModels = exposed,
+            )
+            connectingAgentId = null
+            if (res.ok) {
+                syncVersion++
+                Toast.makeText(context, "${item.spec.name}：${res.headline}", Toast.LENGTH_SHORT).show()
+            } else {
+                autoConnectAlert = item to res
+            }
         }
     }
 
@@ -617,7 +652,7 @@ fun AgentsScreen(
                             if (idx > 0) MagpieCardDivider(indentStart = 60.dp)
                             CompactInactiveAgentRow(
                                 item = item,
-                                onEnable = { app.prefs.setAgentHomeActive(item.spec.id, true) },
+                                onEnable = { enableAndAutoConnect(item) },
                                 onPreview = { activeWireAgent = item },
                             )
                         }
@@ -631,9 +666,70 @@ fun AgentsScreen(
         ManageAgentsSheet(
             detected = detected,
             activeIds = activeHomeAgents.map { it.spec.id }.toSet(),
-            onToggle = { id, on -> app.prefs.setAgentHomeActive(id, on) },
+            onToggle = { id, on ->
+                if (on) {
+                    val target = detected.firstOrNull { it.spec.id == id }
+                    if (target != null) enableAndAutoConnect(target)
+                    else app.prefs.setAgentHomeActive(id, true)
+                } else {
+                    app.prefs.setAgentHomeActive(id, false)
+                }
+            },
             onRefresh = { refreshTick++ },
             onDismiss = { showManageSheet = false },
+        )
+    }
+
+    autoConnectAlert?.let { (agent, outcome) ->
+        AlertDialog(
+            onDismissRequest = { autoConnectAlert = null },
+            containerColor = c.card,
+            title = {
+                Text(
+                    text = outcome.headline.ifBlank { "「${agent.spec.name}」自动接入失败" },
+                    color = c.fg,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = outcome.detail,
+                    color = c.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (outcome.needsSafGrant) {
+                        TextButton(
+                            onClick = {
+                                autoConnectAlert = null
+                                pendingSafAgent = agent
+                                runCatching {
+                                    homeSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(agent.spec.id))
+                                }.onFailure { activeWireAgent = agent }
+                            },
+                        ) {
+                            Text("授权通道", color = c.fg, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            autoConnectAlert = null
+                            activeWireAgent = agent
+                        },
+                    ) {
+                        Text("手动接入", color = c.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { autoConnectAlert = null }) {
+                    Text("稍后", color = c.muted)
+                }
+            },
         )
     }
 

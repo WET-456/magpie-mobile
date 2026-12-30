@@ -21,6 +21,9 @@
 /android/.gradle/
 /android/.cache/
 /android/local.properties
+/android/keystore.properties
+/android/**/*.jks
+/android/**/*.keystore
 /android/build/
 /android/app/build/
 /android/.kotlin/

@@ -653,9 +653,34 @@ fun ProviderModelsScreen(
                                         safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
                                             .onSuccess { loginQuotas = it }
                                     }
+                                    safeSuspendCatching { app.api.getQuotas(asked = false) }
+                                        .onSuccess {
+                                            app.uiCache.quotas = it
+                                            app.uiCache.quotasLoaded = true
+                                        }
                                 }
                                 .onFailure { Toast.makeText(context, "签到失败：${it.message}", Toast.LENGTH_SHORT).show() }
                             checkingInKey = null
+                        }
+                    },
+                    onToggleAutoCheckin = { key, nextOn ->
+                        scope.launch {
+                            busy = true
+                            safeSuspendCatching { app.api.setAccountDailyCheckin(key, nextOn) }
+                                .onSuccess {
+                                    Toast.makeText(context, if (nextOn) "已开启每日自动签到" else "已关闭该账号自动签到", Toast.LENGTH_SHORT).show()
+                                    if (acctAgent.isNotBlank()) {
+                                        safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
+                                            .onSuccess { loginQuotas = it }
+                                    }
+                                    safeSuspendCatching { app.api.getQuotas(asked = false) }
+                                        .onSuccess {
+                                            app.uiCache.quotas = it
+                                            app.uiCache.quotasLoaded = true
+                                        }
+                                }
+                                .onFailure { Toast.makeText(context, "设置失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                            busy = false
                         }
                     },
                     onCheckinRelay = {

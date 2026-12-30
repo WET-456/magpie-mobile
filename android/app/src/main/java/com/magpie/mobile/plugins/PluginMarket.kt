@@ -1,6 +1,7 @@
 package com.magpie.mobile.plugins
 
 import com.magpie.mobile.data.BuiltinPluginItem
+import com.magpie.mobile.data.PluginCountStat
 import com.magpie.mobile.data.PluginEntryItem
 import com.magpie.mobile.data.PluginGithubRepo
 import com.magpie.mobile.data.PluginListingItem
@@ -10,7 +11,7 @@ import com.magpie.mobile.data.PluginSubItem
 
 /** What a plugin is, as desktop plugins.js's KINDS / kindOf name it. */
 enum class PluginKind(val code: String, val labelZh: String) {
-    PROVIDER("pv", "供应商"),
+    PROVIDER("pv", "订阅"),
     MIDDLEWARE("mw", "中间件"),
     HOOK("mw", "请求钩子"),
     PRIVACY("pm", "隐私"),
@@ -18,6 +19,42 @@ enum class PluginKind(val code: String, val labelZh: String) {
     TOOLS("tl", "工具"),
     PAGE("pg", "页面"),
 }
+
+/** Fine-grained category tabs mirroring desktop `plugins.js` `ORDER` (`pv`, `mw`, `pm`, `tl`, `pg`, `ag`). */
+enum class PluginCategoryFilter(val code: String, val labelZh: String, val kind: PluginKind?) {
+    ALL("all", "全部", null),
+    SUBSCRIPTION("pv", "订阅", PluginKind.PROVIDER),
+    MIDDLEWARE("mw", "中间件", PluginKind.MIDDLEWARE),
+    PRIVACY("pm", "隐私", PluginKind.PRIVACY),
+    TOOLS("tl", "工具", PluginKind.TOOLS),
+    PAGE("pg", "页面", PluginKind.PAGE),
+    AGENT("ag", "Agent", PluginKind.AGENT),
+}
+
+/** Source filter mirroring desktop `plugins.js` `SOURCES`. */
+enum class PluginSourceFilter(val labelZh: String) {
+    ALL("全部来源"),
+    COMMUNITY("社区"),
+    THIRD_PARTY("第三方"),
+    GITHUB("GitHub"),
+}
+
+/** Sort order mirroring desktop `plugins.js` `SORTS`. */
+enum class PluginSortMode(val labelZh: String) {
+    HOT("热门"),
+    LIKED("获赞"),
+    NAME("名称"),
+}
+
+/** Leaderboard shelves mirroring desktop `pluginweek.js` `picks()`. */
+data class PluginWeekPicks(
+    val day: PluginListingItem? = null,
+    val used: List<PluginListingItem> = emptyList(),
+    val downloaded: List<PluginListingItem> = emptyList(),
+    val liked: List<PluginListingItem> = emptyList(),
+    val trending: List<PluginListingItem> = emptyList(),
+    val featured: List<PluginListingItem> = emptyList(),
+)
 
 /**
  * Pure helpers mirroring desktop Magpie's Plugins page (internal/gui/assets/plugins.js):
@@ -508,5 +545,186 @@ object PluginMarket {
         val pkg = listing.`package`
         return if (listing.community) "magpie 社区 · $pkg"
         else listOf(listing.npm?.publisher.orEmpty(), pkg).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    /** Looks up a listing's community usage/likes count from `/api/plugins/counts`. */
+    fun countFor(listing: PluginListingItem, counts: Map<String, PluginCountStat>): PluginCountStat? {
+        if (counts.isEmpty()) return null
+        val pkg = packageName(listing.`package`)
+        return counts[pkg]
+            ?: counts[listing.`package`]
+            ?: listing.github?.`package`?.takeIf { it.isNotBlank() }?.let { counts[packageName(it)] ?: counts[it] }
+    }
+
+    /** Fine-grained category matching mirroring desktop `plugins.js` `SHELVES` / `ORDER`. */
+    fun matchesCategory(listing: PluginListingItem, category: PluginCategoryFilter): Boolean {
+        if (category == PluginCategoryFilter.ALL) return true
+        val k = kindOf(listing)
+        return when (category) {
+            PluginCategoryFilter.ALL -> true
+            PluginCategoryFilter.SUBSCRIPTION -> k == PluginKind.PROVIDER
+            PluginCategoryFilter.MIDDLEWARE -> k == PluginKind.MIDDLEWARE || k == PluginKind.HOOK
+            PluginCategoryFilter.PRIVACY -> k == PluginKind.PRIVACY
+            PluginCategoryFilter.TOOLS -> k == PluginKind.TOOLS
+            PluginCategoryFilter.PAGE -> k == PluginKind.PAGE
+            PluginCategoryFilter.AGENT -> k == PluginKind.AGENT
+        }
+    }
+
+    /** Source filtering mirroring desktop `plugins.js` `SOURCES`. */
+    fun matchesSource(listing: PluginListingItem, source: PluginSourceFilter): Boolean = when (source) {
+        PluginSourceFilter.ALL -> true
+        PluginSourceFilter.COMMUNITY -> listing.community && listing.github == null
+        PluginSourceFilter.THIRD_PARTY -> !listing.community && listing.github == null
+        PluginSourceFilter.GITHUB -> listing.github != null
+    }
+
+    /** Sort ordering mirroring desktop `plugins.js` `SORTS` (`hot`, `liked`, `name`). */
+    fun sortListings(
+        listings: List<PluginListingItem>,
+        counts: Map<String, PluginCountStat>,
+        mode: PluginSortMode,
+    ): List<PluginListingItem> = when (mode) {
+        PluginSortMode.HOT -> listings.sortedWith(
+            compareByDescending<PluginListingItem> { countFor(it, counts)?.users ?: 0 }
+                .thenByDescending { it.npm?.weekly ?: 0L }
+                .thenByDescending { countFor(it, counts)?.likes ?: 0 }
+                .thenByDescending { it.github?.stars ?: 0 }
+                .thenByDescending { it.replaces.isNotBlank() }
+                .thenByDescending { it.community }
+                .thenByDescending { iconOf(it).isNotBlank() }
+                .thenBy { it.name.ifBlank { it.`package` }.lowercase() }
+        )
+        PluginSortMode.LIKED -> listings.sortedWith(
+            compareByDescending<PluginListingItem> { countFor(it, counts)?.likes ?: 0 }
+                .thenByDescending { countFor(it, counts)?.users ?: 0 }
+                .thenByDescending { it.npm?.weekly ?: 0L }
+                .thenByDescending { it.github?.stars ?: 0 }
+                .thenBy { it.name.ifBlank { it.`package` }.lowercase() }
+        )
+        PluginSortMode.NAME -> listings.sortedBy { it.name.ifBlank { it.`package` }.lowercase() }
+    }
+
+    /**
+     * Computes desktop Magpie's `pluginweek.js` leaderboard shelves:
+     * - [PluginWeekPicks.day]: Today's Pick (rotating daily over top-14 uninstalled community plugins).
+     * - [PluginWeekPicks.used]: Top 5 Most Used (by Magpie community `users` count).
+     * - [PluginWeekPicks.downloaded]: Top 5 Weekly Downloads (npm `weekly`, useful alongside or when counts unavailable).
+     * - [PluginWeekPicks.liked]: Top 5 Most Liked (by `likes`, tie-broken by `users`).
+     * - [PluginWeekPicks.trending]: Top 5 Trending (`fresh >= 3 && fresh * 5 >= users`, shown when >= 3 items).
+     * - [PluginWeekPicks.featured]: Curated fallback when both counts and npm downloads are unavailable.
+     */
+    fun computeWeekPicks(
+        listings: List<PluginListingItem>,
+        counts: Map<String, PluginCountStat>,
+        installed: List<PluginEntryItem>,
+        todayEpochDay: Long = System.currentTimeMillis() / 86_400_000L,
+    ): PluginWeekPicks {
+        if (listings.isEmpty()) return PluginWeekPicks()
+
+        val installedPkgs = buildSet {
+            installed.forEach { e ->
+                add(packageName(e.spec).lowercase())
+                if (e.`package`.isNotBlank()) add(packageName(e.`package`).lowercase())
+                val gh = ghRepo(e.spec)
+                if (gh.isNotBlank()) add("gh:$gh")
+            }
+        }
+        fun isInstalled(l: PluginListingItem): Boolean {
+            if (packageName(l.`package`).lowercase() in installedPkgs) return true
+            val gh = ghRepo(l.`package`)
+            if (gh.isNotBlank() && "gh:$gh" in installedPkgs) return true
+            val ghPkg = l.github?.`package`?.takeIf { it.isNotBlank() }
+            return ghPkg != null && packageName(ghPkg).lowercase() in installedPkgs
+        }
+
+        val hasUsers = listings.any { (countFor(it, counts)?.users ?: 0) > 0 }
+        val communityPool = listings.filter { it.community && !isInstalled(it) }
+            .ifEmpty { listings.filter { it.community } }
+            .ifEmpty { listings.filter { !isInstalled(it) } }
+            .ifEmpty { listings }
+        val sortedPool = communityPool.sortedWith(
+            compareByDescending<PluginListingItem> { if (hasUsers) countFor(it, counts)?.users ?: 0 else 0 }
+                .thenByDescending { it.npm?.weekly ?: 0L }
+                .thenByDescending { countFor(it, counts)?.likes ?: 0 }
+                .thenByDescending { it.replaces.isNotBlank() }
+                .thenBy { it.`package`.lowercase() }
+        ).take(14)
+
+        val dayPick = if (sortedPool.isNotEmpty()) {
+            val idx = ((todayEpochDay % sortedPool.size) + sortedPool.size).toInt() % sortedPool.size
+            sortedPool[idx]
+        } else null
+
+        val used = listings
+            .filter { (countFor(it, counts)?.users ?: 0) > 0 }
+            .sortedWith(
+                compareByDescending<PluginListingItem> { countFor(it, counts)?.users ?: 0 }
+                    .thenByDescending { countFor(it, counts)?.likes ?: 0 }
+                    .thenByDescending { it.npm?.weekly ?: 0L }
+                    .thenBy { it.`package`.lowercase() }
+            )
+            .take(5)
+
+        val downloaded = listings
+            .filter { (it.npm?.weekly ?: 0L) > 0L }
+            .sortedWith(
+                compareByDescending<PluginListingItem> { it.npm?.weekly ?: 0L }
+                    .thenByDescending { countFor(it, counts)?.users ?: 0 }
+                    .thenBy { it.`package`.lowercase() }
+            )
+            .take(5)
+
+        val liked = listings
+            .filter { (countFor(it, counts)?.likes ?: 0) > 0 }
+            .sortedWith(
+                compareByDescending<PluginListingItem> { countFor(it, counts)?.likes ?: 0 }
+                    .thenByDescending { countFor(it, counts)?.users ?: 0 }
+                    .thenByDescending { it.npm?.weekly ?: 0L }
+                    .thenBy { it.`package`.lowercase() }
+            )
+            .take(5)
+
+        val takenKeys = buildSet {
+            dayPick?.let { add(packageName(it.`package`).lowercase()) }
+            used.forEach { add(packageName(it.`package`).lowercase()) }
+            liked.forEach { add(packageName(it.`package`).lowercase()) }
+        }
+        val trendingRaw = listings
+            .filter { l ->
+                val key = packageName(l.`package`).lowercase()
+                if (key in takenKeys) return@filter false
+                val st = countFor(l, counts) ?: return@filter false
+                st.fresh >= 3 && st.fresh * 5 >= st.users
+            }
+            .sortedWith(
+                compareByDescending<PluginListingItem> { l ->
+                    val st = countFor(l, counts)!!
+                    st.fresh.toDouble() / (st.users - st.fresh + 5).coerceAtLeast(1).toDouble()
+                }.thenByDescending { countFor(it, counts)?.fresh ?: 0 }
+            )
+            .take(5)
+        val trending = if (trendingRaw.size >= 3) trendingRaw else emptyList()
+
+        val featured = if (used.isEmpty() && downloaded.isEmpty()) {
+            listings
+                .sortedWith(
+                    compareByDescending<PluginListingItem> { it.community }
+                        .thenByDescending { PluginFilterPolicy.isAccountManagementPlugin(it.`package`, it.kind) }
+                        .thenByDescending { it.replaces.isNotBlank() }
+                        .thenByDescending { it.github?.stars ?: 0 }
+                        .thenBy { it.name.ifBlank { it.`package` }.lowercase() }
+                )
+                .take(5)
+        } else emptyList()
+
+        return PluginWeekPicks(
+            day = dayPick,
+            used = used,
+            downloaded = downloaded,
+            liked = liked,
+            trending = trending,
+            featured = featured,
+        )
     }
 }

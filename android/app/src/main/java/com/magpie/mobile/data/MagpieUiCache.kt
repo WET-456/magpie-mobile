@@ -43,6 +43,8 @@ class MagpieUiCache {
     @Volatile var builtinPlugins: List<BuiltinPluginItem> = emptyList()
     @Volatile var pluginPages: List<PluginPageItem> = emptyList()
     @Volatile var pluginNpm: Map<String, PluginNpmMeta> = emptyMap()
+    @Volatile var pluginCounts: Map<String, PluginCountStat> = emptyMap()
+    @Volatile var likedPlugins: Set<String> = emptySet()
     @Volatile var bunReady: Boolean = false
     @Volatile var bunVersion: String = ""
     @Volatile var chinaMirror: Boolean = false

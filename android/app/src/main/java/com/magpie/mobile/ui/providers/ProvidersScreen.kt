@@ -4,10 +4,12 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
@@ -68,6 +71,9 @@ import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.data.PresetItem
 import com.magpie.mobile.data.ProviderItem
+import com.magpie.mobile.data.SubscriptionQuotaItem
+import com.magpie.mobile.plugins.QuotaPaceMath
+import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
@@ -124,6 +130,7 @@ fun ProvidersScreen(
     var providers by remember { mutableStateOf(cache.providers) }
     var presets by remember { mutableStateOf(cache.presets) }
     var pluginSubs by remember { mutableStateOf(cache.pluginSubs) }
+    var quotas by remember { mutableStateOf(cache.quotas) }
     var groupCount by remember { mutableIntStateOf(cache.groupCount) }
     var hasLoaded by remember { mutableStateOf(cache.providersLoaded) }
     var loading by remember { mutableStateOf(false) }
@@ -135,6 +142,8 @@ fun ProvidersScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var signInTarget by remember { mutableStateOf<SignInTarget?>(null) }
     var busyProviderId by remember { mutableStateOf<String?>(null) }
+    var checkingInKey by remember { mutableStateOf<String?>(null) }
+    var checkingAll by remember { mutableStateOf(false) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
     val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
@@ -146,6 +155,7 @@ fun ProvidersScreen(
             if (cache.presets.isNotEmpty()) presets = cache.presets
             pluginSubs = cache.pluginSubs
             groupCount = cache.groupCount
+            if (cache.quotasLoaded) quotas = cache.quotas
             if (cache.providersLoaded) hasLoaded = true
         }
     }
@@ -215,6 +225,10 @@ fun ProvidersScreen(
         }
     }
 
+    val checkinableQuotas = remember(quotas) {
+        quotas.filter { it.checkinKey.isNotBlank() && !it.off }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -223,6 +237,48 @@ fun ProvidersScreen(
         ScreenHeader(
             title = "供应商",
             actions = {
+                if (checkinableQuotas.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = c.accentSoft,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = gatewayReady && !checkingAll) {
+                                scope.launch {
+                                    checkingAll = true
+                                    var okCount = 0
+                                    checkinableQuotas.forEach { q ->
+                                        safeSuspendCatching { app.api.checkinAccount(q.checkinBy, q.checkinKey) }
+                                            .onSuccess { r ->
+                                                if (r.outcome == "claimed" || r.outcome == "done") okCount++
+                                            }
+                                    }
+                                    safeSuspendCatching { app.api.getQuotas(asked = false) }.onSuccess {
+                                        quotas = it
+                                        cache.quotas = it
+                                        cache.quotasLoaded = true
+                                    }
+                                    checkingAll = false
+                                    Toast.makeText(context, "已完成一键签到（$okCount/${checkinableQuotas.size}）", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.EventAvailable, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = if (checkingAll) "签到中…" else "一键签到",
+                                color = c.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(onClick = { refreshTick++ }, modifier = Modifier.size(38.dp)) {
                     if (loading) ExpressiveLoadingIndicator(color = c.accent, size = 20.dp)
                     else Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(20.dp))
@@ -309,9 +365,40 @@ fun ProvidersScreen(
                     MagpieCard(cornerRadius = 22.dp) {
                         filtered.forEachIndexed { idx, p ->
                             if (idx > 0) MagpieCardDivider(indentStart = 64.dp)
+                            val matchedQuota = remember(quotas, p.id, p.account?.agent) {
+                                val acctAgent = p.account?.agent?.ifBlank { p.id } ?: p.id
+                                quotas.firstOrNull { q ->
+                                    q.provider.equals(p.id, ignoreCase = true) ||
+                                        q.provider.equals(acctAgent, ignoreCase = true)
+                                }
+                            }
                             CleanProviderRow(
                                 p = p,
+                                quota = matchedQuota,
                                 busy = busyProviderId == p.id,
+                                checkingIn = checkingInKey != null && checkingInKey == matchedQuota?.checkinKey,
+                                onCheckin = {
+                                    val q = matchedQuota ?: return@CleanProviderRow
+                                    if (q.checkinKey.isBlank()) return@CleanProviderRow
+                                    scope.launch {
+                                        checkingInKey = q.checkinKey
+                                        safeSuspendCatching { app.api.checkinAccount(q.checkinBy, q.checkinKey) }
+                                            .onSuccess { r ->
+                                                val msg = when (r.outcome) {
+                                                    "claimed", "done" -> "${p.label} 签到成功${if (r.credit.isNotBlank()) " +${r.credit}" else ""}"
+                                                    else -> r.msg.ifBlank { "${p.label}：${r.outcome.ifBlank { "已完成" }}" }
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                safeSuspendCatching { app.api.getQuotas(asked = false) }.onSuccess {
+                                                    quotas = it
+                                                    cache.quotas = it
+                                                    cache.quotasLoaded = true
+                                                }
+                                            }
+                                            .onFailure { Toast.makeText(context, "签到失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                        checkingInKey = null
+                                    }
+                                },
                                 onToggle = { on ->
                                     scope.launch {
                                         busyProviderId = p.id
@@ -412,7 +499,10 @@ fun ProvidersScreen(
 @Composable
 private fun CleanProviderRow(
     p: ProviderItem,
+    quota: SubscriptionQuotaItem?,
     busy: Boolean,
+    checkingIn: Boolean,
+    onCheckin: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -424,6 +514,11 @@ private fun CleanProviderRow(
         else -> DotKind.WARN
     }
     val modelCount = if (p.exposed > 0 || p.noModels) p.exposed else p.models.count { it.on && !it.disabled }
+    val primaryMeter = remember(quota?.windows) {
+        quota?.windows?.firstOrNull()?.let { QuotaPaceMath.compute(it) }
+    }
+    val canCheckin = quota != null && quota.checkinKey.isNotBlank() && !p.off
+    val checkedToday = quota?.checkin?.outcome == "claimed" || quota?.checkin?.outcome == "done"
 
     Row(
         modifier = Modifier
@@ -435,6 +530,7 @@ private fun CleanProviderRow(
         MagpieLogoTile(icon = p.icon, size = 38.dp, monogram = p.label.take(2), dimmed = p.off)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
+            // Line 1: status dot + provider name + inline quota/balance badge (flat single row!)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusDot(kind = dot, size = 6.5.dp)
                 Spacer(Modifier.width(6.dp))
@@ -445,26 +541,101 @@ private fun CleanProviderRow(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (primaryMeter != null && !primaryMeter.isTextOnly) {
+                    val pct = primaryMeter.remainingPercent.toInt().coerceIn(0, 100)
+                    val qColor = when {
+                        pct <= 10 -> c.red
+                        pct <= 25 -> c.amber
+                        else -> c.quotaFill
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(26.dp)
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(c.quotaTrack),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((pct / 100f).coerceIn(0.05f, 1f))
+                                    .clip(CircleShape)
+                                    .background(qColor),
+                            )
+                        }
+                        Text(
+                            text = "$pct%",
+                            color = qColor,
+                            fontSize = 11.sp,
+                            fontFamily = MagpieMono,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (!quota?.balance.isNullOrBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = quota!!.balance,
+                        color = c.green,
+                        fontSize = 11.sp,
+                        fontFamily = MagpieMono,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
-            val subtitle = buildString {
-                if (p.account != null) {
-                    append(p.account.user.ifBlank { p.account.plan.ifBlank { "订阅账号" } })
-                } else {
-                    append(p.host.ifBlank { p.preset.ifBlank { p.id } })
+            // Line 2: compact single-line account/host + model count + inline check-in pill
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val subtitle = buildString {
+                    if (p.account != null) {
+                        append(p.account.user.ifBlank { p.account.plan.ifBlank { "订阅账号" } })
+                    } else {
+                        append(p.host.ifBlank { p.preset.ifBlank { p.id } })
+                    }
+                    append(" · ").append(modelCount).append(" 模型")
+                    if (p.listOff) append(" · 手动")
                 }
-                append(" · ").append(modelCount).append(" 模型")
-                if (p.listOff) append(" · 手动列表")
+                Text(
+                    text = subtitle,
+                    color = if (p.listError.isNotBlank()) c.red else c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (canCheckin) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = if (checkedToday) c.greenSoft else c.accentSoft,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = !checkingIn, onClick = onCheckin),
+                    ) {
+                        Text(
+                            text = when {
+                                checkingIn -> "签到中"
+                                checkedToday -> "已签到"
+                                else -> "签到"
+                            },
+                            color = if (checkedToday) c.green else c.accent,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
-            Text(
-                text = subtitle,
-                color = if (p.listError.isNotBlank()) c.red else c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
+        Spacer(Modifier.width(4.dp))
         Icon(
             Icons.AutoMirrored.Outlined.KeyboardArrowRight,
             contentDescription = "模型设置",

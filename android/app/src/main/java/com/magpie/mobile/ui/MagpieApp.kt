@@ -82,6 +82,7 @@ import com.magpie.mobile.ui.hub.MaskingScreen
 import com.magpie.mobile.ui.hub.PluginsScreen
 import com.magpie.mobile.ui.hub.SettingsScreen
 import com.magpie.mobile.ui.insights.InsightsScreen
+import com.magpie.mobile.ui.onboarding.OnboardingOverlay
 import com.magpie.mobile.ui.providers.ProviderModelsScreen
 import com.magpie.mobile.ui.providers.ProvidersScreen
 import com.magpie.mobile.ui.routing.RoutingScreen
@@ -131,7 +132,8 @@ fun MagpieApp(
     var lastEditingProviderId by remember { mutableStateOf("") }
     var providersRefreshSignal by remember { mutableIntStateOf(0) }
     var showQr by remember { mutableStateOf(false) }
-    var showEntrance by remember { mutableStateOf(!app.hasPlayedEntranceAnim) }
+    var showOnboarding by remember { mutableStateOf(!app.prefs.onboardingDone) }
+    var showEntrance by remember { mutableStateOf(!app.hasPlayedEntranceAnim && app.prefs.onboardingDone) }
 
     val stateHolder = rememberSaveableStateHolder()
 
@@ -261,6 +263,7 @@ fun MagpieApp(
                                     onOpenRouting = { subPage = SubPage.ROUTING },
                                     onOpenMasking = { subPage = SubPage.MASKING },
                                     onOpenGateway = { subPage = SubPage.GATEWAY },
+                                    onReplayOnboarding = { showOnboarding = true },
                                 )
                             }
                         }
@@ -356,7 +359,18 @@ fun MagpieApp(
                 }
             }
 
-            if (showEntrance) {
+            if (showOnboarding) {
+                OnboardingOverlay(
+                    status = status,
+                    preloadState = preloadState,
+                    onFinish = {
+                        app.prefs.onboardingDone = true
+                        app.hasPlayedEntranceAnim = true
+                        showOnboarding = false
+                        showEntrance = false
+                    },
+                )
+            } else if (showEntrance) {
                 MagpieExpressiveEntranceOverlay(
                     preloadState = preloadState,
                     daemonFailed = status.phase == DaemonPhase.ERROR,

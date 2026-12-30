@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +29,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Build
@@ -41,8 +46,11 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.ManageAccounts
@@ -62,8 +70,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -101,6 +107,7 @@ import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.BuiltinPluginItem
+import com.magpie.mobile.data.PluginCountStat
 import com.magpie.mobile.data.PluginEntryItem
 import com.magpie.mobile.data.PluginGithubRepo
 import com.magpie.mobile.data.PluginHeldInfo
@@ -109,9 +116,12 @@ import com.magpie.mobile.data.PluginNpmMeta
 import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.plugins.MobilePluginTier
+import com.magpie.mobile.plugins.PluginCategoryFilter
 import com.magpie.mobile.plugins.PluginFilterPolicy
 import com.magpie.mobile.plugins.PluginKind
 import com.magpie.mobile.plugins.PluginMarket
+import com.magpie.mobile.plugins.PluginSortMode
+import com.magpie.mobile.plugins.PluginSourceFilter
 import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
@@ -138,16 +148,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 private enum class PluginTab(val label: String) {
+    DISCOVER("发现"),
+    RANKING("排行榜"),
     INSTALLED("已安装"),
-    PROXIES("订阅反代"),
-    EXTENSIONS("账号扩展"),
     BUILTIN("内置"),
-}
-
-private enum class ExtensionSubFilter(val label: String) {
-    ALL("全部"),
-    ACCOUNT_PAGES("账号与看板"),
-    MIDDLEWARE("中间件与工具"),
 }
 
 private data class PluginDetail(
@@ -181,8 +185,11 @@ fun PluginsScreen(
     val cache = app.uiCache
     val showDesktopOptIn by app.prefs.showDesktopAgentPlugins.collectAsState()
 
-    var tab by remember { mutableStateOf(PluginTab.PROXIES) }
-    var extFilter by remember { mutableStateOf(ExtensionSubFilter.ALL) }
+    var tab by remember { mutableStateOf(PluginTab.DISCOVER) }
+    var selectedCategory by remember { mutableStateOf(PluginCategoryFilter.ALL) }
+    var selectedSource by remember { mutableStateOf(PluginSourceFilter.ALL) }
+    var sortMode by remember { mutableStateOf(PluginSortMode.HOT) }
+    var onlyUninstalled by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var installedRaw by remember { mutableStateOf(cache.installedPlugins) }
     var listingsRaw by remember { mutableStateOf(cache.pluginListings) }
@@ -190,6 +197,9 @@ fun PluginsScreen(
     var builtinsRaw by remember { mutableStateOf(cache.builtinPlugins) }
     var pluginPages by remember { mutableStateOf(cache.pluginPages) }
     var npm by remember { mutableStateOf(cache.pluginNpm) }
+    var counts by remember { mutableStateOf(cache.pluginCounts) }
+    var likedPlugins by remember { mutableStateOf(cache.likedPlugins) }
+    var likeBusyPkg by remember { mutableStateOf<String?>(null) }
     var npmSearchHits by remember { mutableStateOf<List<PluginListingItem>>(emptyList()) }
     var npmSearching by remember { mutableStateOf(false) }
     var pluginSubs by remember { mutableStateOf(cache.pluginSubs) }
@@ -228,6 +238,8 @@ fun PluginsScreen(
             if (cache.builtinPlugins.isNotEmpty()) builtinsRaw = cache.builtinPlugins
             if (cache.pluginPages.isNotEmpty()) pluginPages = cache.pluginPages
             if (cache.pluginSubs.isNotEmpty()) pluginSubs = cache.pluginSubs
+            if (cache.pluginCounts.isNotEmpty()) counts = cache.pluginCounts
+            if (cache.likedPlugins.isNotEmpty()) likedPlugins = cache.likedPlugins
         }
     }
 
@@ -281,7 +293,19 @@ fun PluginsScreen(
             loading = false
         }
 
-        // Non-blocking background enrichments: stale market, npm stats/icons, and GitHub magpie-plugin repos
+        // Non-blocking background enrichments: stale market, leaderboard counts, npm stats/icons, and GitHub magpie-plugin repos
+        safeSuspendCatching { app.api.getPluginCounts() }
+            .onSuccess { res ->
+                if (res.plugins.isNotEmpty()) {
+                    counts = res.plugins
+                    cache.pluginCounts = res.plugins
+                }
+                if (res.liked.isNotEmpty() || likedPlugins.isEmpty()) {
+                    val likedSet = res.liked.toSet()
+                    likedPlugins = likedSet
+                    cache.likedPlugins = likedSet
+                }
+            }
         if (listingsStale) {
             safeSuspendCatching { app.api.getPluginListings(wait = true) }
                 .onSuccess {
@@ -372,7 +396,7 @@ fun PluginsScreen(
     // Desktop live npm search (`/api/plugins/search?q=…`) when typing 2+ chars
     LaunchedEffect(gatewayReady, query, tab) {
         val q = query.trim()
-        if (!gatewayReady || q.length < 2 || (tab != PluginTab.PROXIES && tab != PluginTab.EXTENSIONS)) {
+        if (!gatewayReady || q.length < 2 || tab != PluginTab.DISCOVER) {
             npmSearchHits = emptyList()
             npmSearching = false
             return@LaunchedEffect
@@ -412,71 +436,83 @@ fun PluginsScreen(
             item.npm?.publisher.orEmpty(), item.github?.owner.orEmpty(), item.github?.repo.orEmpty(),
         ).any { it.contains(query.trim(), ignoreCase = true) }
 
-    val proxyListings = remember(visibleCatalog, query, showDesktopOptIn) {
-        visibleCatalog
-            .filter { item ->
-                val tier = PluginFilterPolicy.classifyListing(item)
-                tier == MobilePluginTier.PROVIDER_PROXY ||
-                    (showDesktopOptIn && tier == MobilePluginTier.DESKTOP_OR_AGENT &&
-                        !item.kind.equals("page", ignoreCase = true) && !item.kind.equals("panel", ignoreCase = true))
-            }
-            .filter(::matches)
-            .sortedWith(
-                compareByDescending<PluginListingItem> { it.npm?.weekly ?: 0L }
-                    .thenByDescending { it.replaces.isNotBlank() }
-                    .thenByDescending { it.community }
-                    .thenByDescending { it.github?.stars ?: 0 }
-                    .thenByDescending { PluginMarket.iconOf(it).isNotBlank() }
-            )
-    }
-    val extensionListings = remember(visibleCatalog, query, extFilter, showDesktopOptIn) {
-        visibleCatalog
-            .filter { item ->
-                val tier = PluginFilterPolicy.classifyListing(item)
-                val isAccountOrPage = tier == MobilePluginTier.ACCOUNT_AND_PAGE ||
-                    PluginFilterPolicy.isAccountManagementPlugin(item.`package`, item.kind) ||
-                    (showDesktopOptIn && (item.kind.equals("page", ignoreCase = true) || item.kind.equals("panel", ignoreCase = true)))
-                when (extFilter) {
-                    ExtensionSubFilter.ALL -> isAccountOrPage || tier == MobilePluginTier.MIDDLEWARE
-                    ExtensionSubFilter.ACCOUNT_PAGES -> isAccountOrPage
-                    ExtensionSubFilter.MIDDLEWARE -> tier == MobilePluginTier.MIDDLEWARE
-                }
-            }
-            .filter(::matches)
-            .sortedWith(
-                compareByDescending<PluginListingItem> { PluginFilterPolicy.isAccountManagementPlugin(it.`package`, it.kind) }
-                    .thenByDescending { it.`package`.contains("sub2api", ignoreCase = true) || it.`package`.contains("warmup", ignoreCase = true) || it.`package`.contains("quota", ignoreCase = true) || it.`package`.contains("fleet", ignoreCase = true) }
-                    .thenByDescending { it.npm?.weekly ?: 0L }
-                    .thenByDescending { it.community }
-                    .thenByDescending { it.github?.stars ?: 0 }
-            )
-    }
-
-    val filteredNpmHits = remember(npmSearchHits, allCatalog, showDesktopOptIn, tab) {
-        if (npmSearchHits.isEmpty()) emptyList()
-        else {
-            val knownPkgs = allCatalog.map { PluginMarket.packageName(it.`package`).lowercase() }.toSet()
-            PluginFilterPolicy.visibleListings(npmSearchHits, showDesktopOptIn)
-                .filter { PluginMarket.packageName(it.`package`).lowercase() !in knownPkgs }
-                .filter { hit ->
-                    val tier = PluginFilterPolicy.classifyListing(hit)
-                    if (tab == PluginTab.EXTENSIONS) {
-                        tier == MobilePluginTier.MIDDLEWARE ||
-                            tier == MobilePluginTier.ACCOUNT_AND_PAGE ||
-                            PluginFilterPolicy.isAccountManagementPlugin(hit.`package`, hit.kind)
-                    } else {
-                        tier == MobilePluginTier.PROVIDER_PROXY || tier == MobilePluginTier.DESKTOP_OR_AGENT
-                    }
-                }
-        }
-    }
-
     fun entryFor(listing: PluginListingItem): PluginEntryItem? =
         installed.firstOrNull { e ->
             PluginMarket.samePluginSpec(e.spec, listing.`package`) ||
                 (e.`package`.isNotBlank() && PluginMarket.samePluginSpec(e.`package`, listing.`package`)) ||
                 (listing.github?.`package`?.isNotBlank() == true && PluginMarket.samePluginSpec(e.spec, listing.github.`package`))
         }
+
+    val categoryCounts = remember(visibleCatalog, query, selectedSource, onlyUninstalled, installed) {
+        val base = visibleCatalog
+            .filter(::matches)
+            .filter { PluginMarket.matchesSource(it, selectedSource) }
+            .filter { !onlyUninstalled || entryFor(it) == null }
+        PluginCategoryFilter.entries.associateWith { cat ->
+            base.count { PluginMarket.matchesCategory(it, cat) }
+        }
+    }
+
+    val discoverListings = remember(
+        visibleCatalog, query, selectedCategory, selectedSource, sortMode, onlyUninstalled, counts, installed,
+    ) {
+        val filtered = visibleCatalog
+            .filter(::matches)
+            .filter { PluginMarket.matchesCategory(it, selectedCategory) }
+            .filter { PluginMarket.matchesSource(it, selectedSource) }
+            .filter { !onlyUninstalled || entryFor(it) == null }
+        PluginMarket.sortListings(filtered, counts, sortMode)
+    }
+
+    val weekPicks = remember(visibleCatalog, counts, installed) {
+        PluginMarket.computeWeekPicks(
+            listings = visibleCatalog,
+            counts = counts,
+            installed = installed,
+        )
+    }
+
+    val filteredNpmHits = remember(npmSearchHits, allCatalog, showDesktopOptIn, selectedCategory, selectedSource) {
+        if (npmSearchHits.isEmpty() || selectedSource == PluginSourceFilter.GITHUB) emptyList()
+        else {
+            val knownPkgs = allCatalog.map { PluginMarket.packageName(it.`package`).lowercase() }.toSet()
+            PluginFilterPolicy.visibleListings(npmSearchHits, showDesktopOptIn)
+                .filter { PluginMarket.packageName(it.`package`).lowercase() !in knownPkgs }
+                .filter { PluginMarket.matchesCategory(it, selectedCategory) }
+                .filter { selectedSource == PluginSourceFilter.ALL || PluginMarket.matchesSource(it, selectedSource) }
+        }
+    }
+
+    fun isLiked(pkg: String): Boolean {
+        val norm = PluginMarket.packageName(pkg)
+        return norm in likedPlugins || pkg in likedPlugins
+    }
+
+    fun toggleLike(pkg: String) {
+        val norm = PluginMarket.packageName(pkg)
+        if (norm.isBlank() || likeBusyPkg != null) return
+        val nextOn = !isLiked(norm)
+        likeBusyPkg = norm
+        scope.launch {
+            safeSuspendCatching { app.api.likePlugin(norm, nextOn) }
+                .onSuccess { res ->
+                    val nextLiked = res.liked.toSet()
+                    likedPlugins = nextLiked
+                    cache.likedPlugins = nextLiked
+                    val prev = counts[norm] ?: PluginCountStat()
+                    val updated = counts.toMutableMap().apply {
+                        put(norm, prev.copy(likes = res.likes))
+                    }
+                    counts = updated
+                    cache.pluginCounts = updated
+                    Toast.makeText(context, if (nextOn) "已点赞 ♥" else "已取消点赞", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure {
+                    Toast.makeText(context, it.message ?: "点赞失败（需先安装该插件）", Toast.LENGTH_SHORT).show()
+                }
+            likeBusyPkg = null
+        }
+    }
 
     fun listingFor(entry: PluginEntryItem): PluginListingItem? =
         allCatalog.firstOrNull { l ->
@@ -705,33 +741,117 @@ fun PluginsScreen(
                 )
             }
 
-            if (tab == PluginTab.PROXIES || tab == PluginTab.EXTENSIONS) {
+            if (tab == PluginTab.DISCOVER) {
                 item(key = "search") {
                     PillSearchField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = if (tab == PluginTab.PROXIES) "搜索社区 / GitHub / npm 反代插件…" else "搜索账号池 / 配额预热 / 中间件 / MCP 工具…",
+                        placeholder = "搜索社区 / GitHub / npm 插件、订阅或工具…",
                     )
                 }
-            }
 
-            if (tab == PluginTab.EXTENSIONS) {
-                item(key = "ext-filter") {
+                // Fine-grained desktop-aligned category strip (全部 / 订阅 / 中间件 / 隐私 / 工具 / 页面 / Agent)
+                item(key = "cat-strip") {
+                    val cats = remember(showDesktopOptIn, categoryCounts) {
+                        PluginCategoryFilter.entries.filter { cat ->
+                            cat != PluginCategoryFilter.AGENT || showDesktopOptIn || (categoryCounts[cat] ?: 0) > 0
+                        }
+                    }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ExtensionSubFilter.entries.forEach { f ->
-                            FilterChip(
-                                selected = extFilter == f,
-                                onClick = { extFilter = f },
-                                label = { Text(f.label, fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = c.accentSoft,
-                                    selectedLabelColor = c.accent,
-                                ),
+                        cats.forEach { cat ->
+                            val selected = selectedCategory == cat
+                            val cnt = categoryCounts[cat] ?: 0
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) c.ink else c.card)
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = if (selected) c.ink else c.line,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { selectedCategory = cat }
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                cat.kind?.let { k ->
+                                    Icon(
+                                        imageVector = pluginKindGlyph(k),
+                                        contentDescription = null,
+                                        tint = if (selected) c.onInk else kindColor(c, k),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = cat.labelZh,
+                                    color = if (selected) c.onInk else c.fg,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                                if (cnt > 0) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = cnt.toString(),
+                                        color = if (selected) c.onInk.copy(alpha = 0.72f) else c.muted,
+                                        fontSize = 10.5.sp,
+                                        fontFamily = MagpieMono,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Single-line compact Source + Sort + Uninstalled filter strip
+                item(key = "filter-sort-strip") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PluginSourceFilter.entries.forEach { src ->
+                            val sel = selectedSource == src
+                            FlatFilterPill(
+                                label = src.labelZh,
+                                selected = sel,
+                                accentTint = true,
+                                onClick = { selectedSource = src },
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .width(1.dp)
+                                .height(14.dp)
+                                .background(c.line),
+                        )
+                        PluginSortMode.entries.forEach { mode ->
+                            val sel = sortMode == mode
+                            FlatFilterPill(
+                                label = mode.labelZh,
+                                selected = sel,
+                                accentTint = false,
+                                onClick = { sortMode = mode },
+                            )
+                        }
+                        FlatFilterPill(
+                            label = "仅未装",
+                            selected = onlyUninstalled,
+                            accentTint = true,
+                            onClick = { onlyUninstalled = !onlyUninstalled },
+                        )
                     }
                 }
             }
@@ -797,22 +917,45 @@ fun PluginsScreen(
                     }
                 }
 
-                PluginTab.PROXIES, PluginTab.EXTENSIONS -> {
-                    val list = if (tab == PluginTab.PROXIES) proxyListings else extensionListings
-                    if (list.isEmpty() && filteredNpmHits.isEmpty() && !npmSearching) {
-                        item(key = "empty-" + tab.name) {
+                PluginTab.DISCOVER -> {
+                    val showSpotlight = query.isBlank() &&
+                        selectedCategory == PluginCategoryFilter.ALL &&
+                        selectedSource == PluginSourceFilter.ALL &&
+                        !onlyUninstalled &&
+                        weekPicks.day != null
+                    if (showSpotlight) {
+                        val pick = weekPicks.day!!
+                        val pickEntry = entryFor(pick)
+                        item(key = "discover-spotlight") {
+                            TodayPickSpotlightCard(
+                                listing = pick,
+                                entry = pickEntry,
+                                stat = PluginMarket.countFor(pick, counts),
+                                action = actionFor(pick),
+                                busy = busyKey != null && (busyKey == pick.`package` || busyKey == pickEntry?.spec),
+                                onAction = { onAction(pick) },
+                                onOpen = { detail = PluginDetail(pick, pickEntry) },
+                                onOpenRanking = { tab = PluginTab.RANKING },
+                            )
+                        }
+                    }
+
+                    if (discoverListings.isEmpty() && filteredNpmHits.isEmpty() && !npmSearching) {
+                        item(key = "empty-discover") {
                             if ((loading || !hasLoaded) && allCatalog.isEmpty()) SkeletonCards(3)
                             else EmptyPluginsCard(
-                                title = if (query.isBlank()) "暂无可用插件" else "没有匹配的插件",
-                                body = if (tab == PluginTab.PROXIES) "社区与 GitHub 插件把订阅账号转为本机 /v1 接口。" else "包含多账号管理、配额/预热看板页面、中间件与 MCP 工具插件。",
+                                title = if (query.isBlank()) "当前分类暂无插件" else "没有匹配的插件",
+                                body = "尝试切换分类、来源筛选，或点击右上角 + 直接安装 npm / GitHub 插件。",
                             )
                         }
                     } else {
-                        items(list, key = { "l:" + it.`package` }) { l ->
+                        items(discoverListings, key = { "l:" + it.`package` }) { l ->
                             val e = entryFor(l)
                             PluginListingCard(
                                 listing = l,
                                 entry = e,
+                                stat = PluginMarket.countFor(l, counts),
+                                liked = isLiked(l.`package`),
                                 action = actionFor(l),
                                 busy = busyKey != null && (busyKey == l.`package` || busyKey == e?.spec),
                                 desktopOnly = PluginFilterPolicy.classifyListing(l) == MobilePluginTier.DESKTOP_OR_AGENT,
@@ -847,11 +990,135 @@ fun PluginsScreen(
                                 PluginListingCard(
                                     listing = hit,
                                     entry = e,
+                                    stat = PluginMarket.countFor(hit, counts),
+                                    liked = isLiked(hit.`package`),
                                     action = actionFor(hit),
                                     busy = busyKey != null && (busyKey == hit.`package` || busyKey == e?.spec),
                                     desktopOnly = PluginFilterPolicy.classifyListing(hit) == MobilePluginTier.DESKTOP_OR_AGENT,
                                     onAction = { onAction(hit) },
                                     onOpen = { detail = PluginDetail(hit, e) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                PluginTab.RANKING -> {
+                    if (allCatalog.isEmpty() && (loading || !hasLoaded)) {
+                        item(key = "rank-skel") { SkeletonCards(3) }
+                    } else {
+                        weekPicks.day?.let { pick ->
+                            val e = entryFor(pick)
+                            item(key = "rank-day") {
+                                TodayPickHeroCard(
+                                    listing = pick,
+                                    entry = e,
+                                    stat = PluginMarket.countFor(pick, counts),
+                                    action = actionFor(pick),
+                                    busy = busyKey != null && (busyKey == pick.`package` || busyKey == e?.spec),
+                                    onAction = { onAction(pick) },
+                                    onOpen = { detail = PluginDetail(pick, e) },
+                                )
+                            }
+                        }
+
+                        if (weekPicks.used.isNotEmpty()) {
+                            item(key = "rank-used") {
+                                LeaderboardShelfCard(
+                                    title = "最多使用",
+                                    subtitle = "基于 Magpie 社区近 7 天活跃用户",
+                                    icon = Icons.Outlined.EmojiEvents,
+                                    iconTint = c.amber,
+                                    items = weekPicks.used,
+                                    metricText = { l ->
+                                        val u = PluginMarket.countFor(l, counts)?.users ?: 0
+                                        "${PluginMarket.formatCount(u.toLong())} 人在用"
+                                    },
+                                    actionFor = ::actionFor,
+                                    entryFor = ::entryFor,
+                                    busyKey = busyKey,
+                                    onAction = ::onAction,
+                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
+                                )
+                            }
+                        }
+
+                        if (weekPicks.liked.isNotEmpty()) {
+                            item(key = "rank-liked") {
+                                LeaderboardShelfCard(
+                                    title = "最受欢迎",
+                                    subtitle = "社区用户点赞数最高",
+                                    icon = Icons.Filled.Favorite,
+                                    iconTint = c.red,
+                                    items = weekPicks.liked,
+                                    metricText = { l ->
+                                        val lk = PluginMarket.countFor(l, counts)?.likes ?: 0
+                                        "♥ ${PluginMarket.formatCount(lk.toLong())}"
+                                    },
+                                    actionFor = ::actionFor,
+                                    entryFor = ::entryFor,
+                                    busyKey = busyKey,
+                                    onAction = ::onAction,
+                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
+                                )
+                            }
+                        }
+
+                        if (weekPicks.trending.isNotEmpty()) {
+                            item(key = "rank-trending") {
+                                LeaderboardShelfCard(
+                                    title = "飙升趋势",
+                                    subtitle = "本周新增安装增速最快",
+                                    icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                                    iconTint = c.green,
+                                    items = weekPicks.trending,
+                                    metricText = { l ->
+                                        val f = PluginMarket.countFor(l, counts)?.fresh ?: 0
+                                        "+${PluginMarket.formatCount(f.toLong())} 本周"
+                                    },
+                                    actionFor = ::actionFor,
+                                    entryFor = ::entryFor,
+                                    busyKey = busyKey,
+                                    onAction = ::onAction,
+                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
+                                )
+                            }
+                        }
+
+                        if (weekPicks.downloaded.isNotEmpty()) {
+                            item(key = "rank-downloaded") {
+                                LeaderboardShelfCard(
+                                    title = "本周下载榜",
+                                    subtitle = "npm 仓库近 7 天下载量排行",
+                                    icon = Icons.Outlined.Download,
+                                    iconTint = c.accent,
+                                    items = weekPicks.downloaded,
+                                    metricText = { l ->
+                                        "${PluginMarket.formatCount(l.npm?.weekly ?: 0L)}/周"
+                                    },
+                                    actionFor = ::actionFor,
+                                    entryFor = ::entryFor,
+                                    busyKey = busyKey,
+                                    onAction = ::onAction,
+                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
+                                )
+                            }
+                        }
+
+                        if (weekPicks.featured.isNotEmpty()) {
+                            item(key = "rank-featured") {
+                                LeaderboardShelfCard(
+                                    title = "社区精选榜",
+                                    subtitle = "联网同步统计后自动展示实时用户与下载榜单",
+                                    icon = Icons.Outlined.AutoAwesome,
+                                    iconTint = c.accent,
+                                    items = weekPicks.featured,
+                                    metricText = { l -> PluginMarket.kindOf(l).labelZh },
+                                    actionFor = ::actionFor,
+                                    entryFor = ::entryFor,
+                                    busyKey = busyKey,
+                                    onAction = ::onAction,
+                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
                                 )
                             }
                         }
@@ -907,10 +1174,16 @@ fun PluginsScreen(
         val matchedSubs = liveEntry?.let { subsFor(it, liveListing) }.orEmpty()
         val livePage = liveEntry?.takeIf { !it.off }?.let(::pageFor)
         val signedSub = matchedSubs.firstOrNull { it.signedIn }
+        val detailPkg = liveListing?.`package` ?: liveEntry?.let { it.`package`.ifBlank { PluginMarket.packageName(it.spec) } }.orEmpty()
+        val detailStat = liveListing?.let { PluginMarket.countFor(it, counts) }
+            ?: counts[PluginMarket.packageName(detailPkg)]
         PluginDetailSheet(
             app = app,
             listing = liveListing,
             entry = liveEntry,
+            stat = detailStat,
+            liked = isLiked(detailPkg),
+            likeBusy = likeBusyPkg != null && likeBusyPkg == PluginMarket.packageName(detailPkg),
             matchedSubs = matchedSubs,
             pluginPage = livePage,
             canSignIn = liveEntry?.let { canSignIn(it, liveListing, matchedSubs) } == true,
@@ -918,6 +1191,13 @@ fun PluginsScreen(
             action = liveListing?.let { actionFor(it) },
             bunReady = bunReady,
             busy = busyKey != null && (busyKey == liveListing?.`package` || busyKey == liveEntry?.spec),
+            onToggleLike = {
+                if (liveEntry == null) {
+                    Toast.makeText(context, "安装该插件后即可点赞", Toast.LENGTH_SHORT).show()
+                } else {
+                    toggleLike(detailPkg)
+                }
+            },
             onInstall = { liveListing?.let(::install) },
             onUpgrade = { liveEntry?.let(::upgrade) },
             onToggle = { on -> liveEntry?.let { runOp(it.spec, "off", it.spec, off = !on) } },
@@ -1053,6 +1333,323 @@ fun PluginsScreen(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Leaderboard & fine-grained filter components (mirroring desktop pluginweek.js + plugins.js)
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun FlatFilterPill(
+    label: String,
+    selected: Boolean,
+    accentTint: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val bg = when {
+        selected && accentTint -> c.accentSoft
+        selected -> c.pill
+        else -> Color.Transparent
+    }
+    val fg = when {
+        selected && accentTint -> c.accent
+        selected -> c.fg
+        else -> c.muted
+    }
+    Box(
+        modifier = Modifier
+            .height(27.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(
+                width = if (selected) 0.dp else 0.6.dp,
+                color = if (selected) Color.Transparent else c.line2,
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TodayPickSpotlightCard(
+    listing: PluginListingItem,
+    entry: PluginEntryItem?,
+    stat: PluginCountStat?,
+    action: PluginAction,
+    busy: Boolean,
+    onAction: () -> Unit,
+    onOpen: () -> Unit,
+    onOpenRanking: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val kind = PluginMarket.kindOf(listing)
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.card)
+            .border(0.9.dp, c.accent.copy(alpha = 0.32f), shape)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.5.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("今日精选", color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(c.accentSoft)
+                    .clickable(onClick = onOpenRanking)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("排行榜", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MagpieLogoTile(icon = PluginMarket.iconOf(listing), size = 42.dp, fallback = pluginKindGlyph(kind))
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = listing.name.ifBlank { listing.`package` },
+                    color = c.fg,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val desc = listing.summaryFor("zh").ifBlank { shortPackage(listing.`package`) }
+                Text(
+                    text = desc,
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildList {
+                    add(kind.labelZh)
+                    stat?.users?.takeIf { it > 0 }?.let { add("${PluginMarket.formatCount(it.toLong())} 人在用") }
+                    listing.npm?.weekly?.takeIf { it > 0 }?.let { add("${PluginMarket.formatCount(it)}/周") }
+                    if (entry != null) add("已安装")
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = c.faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            ActionPill(action = action, busy = busy, onClick = onAction)
+        }
+    }
+}
+
+@Composable
+private fun TodayPickHeroCard(
+    listing: PluginListingItem,
+    entry: PluginEntryItem?,
+    stat: PluginCountStat?,
+    action: PluginAction,
+    busy: Boolean,
+    onAction: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val kind = PluginMarket.kindOf(listing)
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.card)
+            .border(1.dp, c.accent.copy(alpha = 0.35f), shape)
+            .clickable(onClick = onOpen)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(c.accentSoft)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(12.5.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("今日精选 · 每日轮换", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            KindChip(kind)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MagpieLogoTile(icon = PluginMarket.iconOf(listing), size = 50.dp, fallback = pluginKindGlyph(kind))
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = listing.name.ifBlank { listing.`package` },
+                    color = c.fg,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Byline(listing)
+            }
+            Spacer(Modifier.width(10.dp))
+            ActionPill(action = action, busy = busy, onClick = onAction)
+        }
+        val summary = listing.summaryFor("zh")
+        if (summary.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(summary, color = c.fg2, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            stat?.users?.takeIf { it > 0 }?.let { CommunityUsersBadge(it) }
+            stat?.likes?.takeIf { it > 0 }?.let { CommunityLikesBadge(it, liked = false) }
+            listing.npm?.weekly?.takeIf { it > 0 }?.let { WeeklyDownloads(it) }
+            VersionLabel(listing, entry)
+        }
+    }
+}
+
+@Composable
+private fun LeaderboardShelfCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconTint: Color,
+    items: List<PluginListingItem>,
+    metricText: (PluginListingItem) -> String,
+    actionFor: (PluginListingItem) -> PluginAction,
+    entryFor: (PluginListingItem) -> PluginEntryItem?,
+    busyKey: String?,
+    onAction: (PluginListingItem) -> Unit,
+    onOpen: (PluginListingItem) -> Unit,
+) {
+    val c = MagpieTheme.colors
+    MagpieCard(cornerRadius = 20.dp) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = subtitle,
+                    color = c.faint,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            items.forEachIndexed { idx, l ->
+                MagpieCardDivider(indentStart = 16.dp)
+                val e = entryFor(l)
+                val kind = PluginMarket.kindOf(l)
+                val rank = idx + 1
+                val rankBg = when (rank) {
+                    1 -> c.amberSoft
+                    2 -> c.accentSoft
+                    3 -> c.greenSoft
+                    else -> c.pill
+                }
+                val rankFg = when (rank) {
+                    1 -> c.amber
+                    2 -> c.accent
+                    3 -> c.green
+                    else -> c.muted
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(l) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(rankBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = rank.toString(),
+                            color = rankFg,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MagpieMono,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    MagpieLogoTile(icon = PluginMarket.iconOf(l), size = 36.dp, fallback = pluginKindGlyph(kind))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = l.name.ifBlank { l.`package` },
+                            color = c.fg,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = kind.labelZh,
+                                color = kindColor(c, kind),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = " · ${metricText(l)}",
+                                color = c.muted,
+                                fontSize = 11.sp,
+                                fontFamily = MagpieMono,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    ActionPill(
+                        action = actionFor(l),
+                        busy = busyKey != null && (busyKey == l.`package` || busyKey == e?.spec),
+                        onClick = { onAction(l) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Market card (plugins.js card(): pm-top · pm-sum · pm-meta)
 // ---------------------------------------------------------------------------------------------
 
@@ -1061,6 +1658,8 @@ fun PluginsScreen(
 private fun PluginListingCard(
     listing: PluginListingItem,
     entry: PluginEntryItem?,
+    stat: PluginCountStat?,
+    liked: Boolean,
     action: PluginAction,
     busy: Boolean,
     desktopOnly: Boolean,
@@ -1117,12 +1716,40 @@ private fun PluginListingCard(
                 PmChip("GitHub 社区", bg = c.amberSoft, fg = c.amber)
                 if (listing.github.stars > 0) GithubStars(listing.github.stars)
             }
+            stat?.users?.takeIf { it > 0 }?.let { CommunityUsersBadge(it) }
+            stat?.likes?.takeIf { it > 0 }?.let { CommunityLikesBadge(it, liked = liked) }
             listing.npm?.weekly?.takeIf { it > 0 }?.let { WeeklyDownloads(it) }
             VersionLabel(listing, entry)
             if (entry?.error?.isNotBlank() == true && !entry.off) PmChip("未加载", bg = c.redSoft, fg = c.red)
             else if (entry?.off == true) PmChip("已停用", bg = c.pill, fg = c.muted)
             if (listing.replaces.isNotBlank()) PmChip("替代内置", bg = c.accentSoft, fg = c.accent)
         }
+    }
+}
+
+@Composable
+private fun CommunityUsersBadge(users: Int) {
+    val c = MagpieTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
+        Icon(Icons.Outlined.Group, contentDescription = null, tint = c.muted, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(2.5.dp))
+        Text(PluginMarket.formatCount(users.toLong()), color = c.muted, fontSize = 11.sp, fontFamily = MagpieMono)
+    }
+}
+
+@Composable
+private fun CommunityLikesBadge(likes: Int, liked: Boolean) {
+    val c = MagpieTheme.colors
+    val tint = if (liked) c.red else c.muted
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
+        Icon(
+            imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(11.5.dp),
+        )
+        Spacer(Modifier.width(2.5.dp))
+        Text(PluginMarket.formatCount(likes.toLong()), color = tint, fontSize = 11.sp, fontFamily = MagpieMono)
     }
 }
 
@@ -1603,6 +2230,9 @@ private fun PluginDetailSheet(
     app: MagpieApplication,
     listing: PluginListingItem?,
     entry: PluginEntryItem?,
+    stat: PluginCountStat?,
+    liked: Boolean,
+    likeBusy: Boolean,
     matchedSubs: List<PluginSubItem>,
     pluginPage: PluginPageItem?,
     canSignIn: Boolean,
@@ -1610,6 +2240,7 @@ private fun PluginDetailSheet(
     action: PluginAction?,
     bunReady: Boolean,
     busy: Boolean,
+    onToggleLike: () -> Unit,
     onInstall: () -> Unit,
     onUpgrade: () -> Unit,
     onToggle: (Boolean) -> Unit,
@@ -1677,7 +2308,35 @@ private fun PluginDetailSheet(
                     if (listing != null) Byline(listing)
                     else Text(shortPackage(pkg), color = c.muted, fontSize = 11.5.sp, fontFamily = MagpieMono)
                 }
-                if (busy) CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(18.dp))
+                if (busy) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(18.dp))
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(CircleShape)
+                            .background(if (liked) c.redSoft else c.pill)
+                            .clickable(enabled = !likeBusy, onClick = onToggleLike)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = if (liked) "已点赞" else "点赞",
+                            tint = if (liked) c.red else c.fg2,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        val likeNum = stat?.likes ?: 0
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (likeNum > 0) PluginMarket.formatCount(likeNum.toLong()) else if (liked) "已赞" else "点赞",
+                            color = if (liked) c.red else c.fg2,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = if (likeNum > 0) MagpieMono else null,
+                        )
+                    }
+                }
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1704,6 +2363,8 @@ private fun PluginDetailSheet(
             val facts = buildList {
                 val v = entry?.version?.takeIf { it.isNotBlank() } ?: npm?.version.orEmpty()
                 if (v.isNotBlank()) add("版本" to ("v$v" + if (entry != null && PluginMarket.hasUpdate(entry)) " → v${entry.latest}" else ""))
+                stat?.users?.takeIf { it > 0 }?.let { add("社区使用" to "${PluginMarket.formatCount(it.toLong())} 人") }
+                stat?.likes?.takeIf { it > 0 }?.let { add("社区点赞" to "♥ ${PluginMarket.formatCount(it.toLong())}") }
                 npm?.weekly?.takeIf { it > 0 }?.let { add("每周下载" to "${PluginMarket.formatCount(it)} 次") }
                 listing?.github?.stars?.takeIf { it > 0 }?.let { add("GitHub 星标" to "★ ${PluginMarket.formatCount(it.toLong())}") }
                 npm?.publisher?.takeIf { it.isNotBlank() }?.let { add("发布者" to it) }

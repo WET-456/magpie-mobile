@@ -282,6 +282,15 @@ class AppPreloader(
                     }
                 }
                 launch {
+                    safeSuspendCatching { app.api.getPluginCounts() }.onSuccess { res ->
+                        if (res.plugins.isNotEmpty()) cache.pluginCounts = res.plugins
+                        if (res.liked.isNotEmpty()) cache.likedPlugins = res.liked.toSet()
+                        if (res.plugins.isNotEmpty() || res.liked.isNotEmpty()) {
+                            _preloadVersion.value = _preloadVersion.value + 1L
+                        }
+                    }
+                }
+                launch {
                     prefetchIcons()
                 }
             }

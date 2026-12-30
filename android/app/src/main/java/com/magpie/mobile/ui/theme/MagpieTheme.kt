@@ -1,7 +1,12 @@
 package com.magpie.mobile.ui.theme
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
@@ -11,7 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -186,7 +193,20 @@ object MagpieTheme {
         @Composable get() = LocalMagpieColors.current
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Zero-ripple / zero-darken indication matching the crisp T3 Code bottom navigation bar:
+ * eliminates muddy gray tap overlays across all clickable rows, cards, buttons, and chips.
+ */
+private object CrispNoIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        object : Modifier.Node() {}
+
+    override fun hashCode(): Int = 0x4D475001
+
+    override fun equals(other: Any?): Boolean = other === this
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MagpieMobileTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -245,7 +265,11 @@ fun MagpieMobileTheme(
             onError = colors.accentFg,
         )
     }
-    CompositionLocalProvider(LocalMagpieColors provides colors) {
+    CompositionLocalProvider(
+        LocalMagpieColors provides colors,
+        LocalIndication provides CrispNoIndication,
+        LocalRippleConfiguration provides null,
+    ) {
         MaterialExpressiveTheme(
             colorScheme = m3Colors,
             motionScheme = MotionScheme.expressive(),

@@ -681,6 +681,14 @@ data class QuotaWindow(
 )
 
 @Serializable
+data class CheckinPastDay(
+    val day: String = "",
+    val outcome: String = "",
+    val msg: String = "",
+    val credit: String = "",
+)
+
+@Serializable
 data class CheckinResultItem(
     val user: String = "",
     val name: String = "",
@@ -692,6 +700,7 @@ data class CheckinResultItem(
     val day: String = "",
     val again: Boolean = false,
     val asked: Boolean = false,
+    val past: List<CheckinPastDay> = emptyList(),
 )
 
 @Serializable
@@ -945,6 +954,26 @@ private fun humanizePackageLabel(raw: String): String {
 data class PluginListingsResponse(
     val listings: List<PluginListingItem> = emptyList(),
     val stale: Boolean = false,
+)
+
+@Serializable
+data class PluginCountStat(
+    val users: Int = 0,
+    val likes: Int = 0,
+    @SerialName("new") val fresh: Int = 0,
+)
+
+@Serializable
+data class PluginCountsResponse(
+    val plugins: Map<String, PluginCountStat> = emptyMap(),
+    val liked: List<String> = emptyList(),
+    val error: String = "",
+)
+
+@Serializable
+data class PluginLikeResponse(
+    val likes: Int = 0,
+    val liked: List<String> = emptyList(),
 )
 
 @Serializable

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,7 +37,6 @@ import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,6 +109,7 @@ internal fun ProviderAccountsTabBody(
     onSetAccountCap: (account: String, capPercent: Double) -> Unit,
     onSetRouting: (routing: String) -> Unit,
     onCheckinAccount: (by: String, key: String, label: String) -> Unit,
+    onToggleAutoCheckin: (key: String, on: Boolean) -> Unit = { _, _ -> },
     onCheckinRelay: () -> Unit,
     onAddApiKeys: (name: String, rawKeys: String, bulk: Boolean) -> Unit,
     onKeyAction: (action: String, ref: String, name: String) -> Unit,
@@ -245,6 +248,12 @@ internal fun ProviderAccountsTabBody(
                                     val q = matchedQuota
                                     if (q != null && q.checkinKey.isNotBlank()) {
                                         onCheckinAccount(q.checkinBy, q.checkinKey, shownName)
+                                    }
+                                },
+                                onToggleAutoCheckin = { nextOn ->
+                                    val q = matchedQuota
+                                    if (q != null && q.checkinKey.isNotBlank()) {
+                                        onToggleAutoCheckin(q.checkinKey, nextOn)
                                     }
                                 },
                                 onRemove = {
@@ -612,7 +621,6 @@ internal fun ProviderAccountsTabBody(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountEntryRow(
     login: ProviderLoginItem,
@@ -631,26 +639,28 @@ private fun AccountEntryRow(
     onEditRename: () -> Unit,
     onEditCap: () -> Unit,
     onCheckin: () -> Unit,
+    onToggleAutoCheckin: (Boolean) -> Unit,
     onRemove: () -> Unit,
 ) {
     val c = MagpieTheme.colors
     val isOn = login.on && !login.paused
     val planText = login.plan.ifBlank { quota?.plan.orEmpty() }
+    val checkedToday = quota?.checkin?.outcome == "claimed" || quota?.checkin?.outcome == "done"
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        // Top line: ✓ toggle + account name + plan chip + refresh + concurrency + 使用中/设为首选
+        // Line 1: [✓] Name · Plan · Balance  |  Status/Switch (single crisp flat row!)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
                     .background(if (isOn) c.ink else c.pill)
                     .clickable(enabled = !busy, onClick = onToggleOn),
@@ -660,11 +670,15 @@ private fun AccountEntryRow(
                     imageVector = if (isOn) Icons.Outlined.Check else Icons.Outlined.PauseCircleOutline,
                     contentDescription = if (isOn) "已启用" else "已暂停",
                     tint = if (isOn) c.onInk else c.muted,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Spacer(Modifier.width(9.dp))
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = shownName,
                     color = if (isOn) c.fg else c.muted,
@@ -672,22 +686,16 @@ private fun AccountEntryRow(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (shownName != login.user && login.user.isNotBlank()) {
-                    Text(
-                        text = login.user,
-                        color = c.faint,
-                        fontSize = 11.sp,
-                        fontFamily = MagpieMono,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (planText.isNotBlank()) {
+                    PillBadge(planText)
+                }
+                if (!quota?.balance.isNullOrBlank()) {
+                    PillBadge(quota!!.balance, bg = c.greenSoft, fg = c.green, mono = true)
                 }
             }
-            IconButton(onClick = onRefresh, enabled = !busy, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "刷新账号状态", tint = c.fg2, modifier = Modifier.size(16.dp))
-            }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
             if (isUsing) {
                 PillBadge("使用中", bg = c.greenSoft, fg = c.green)
             } else if (multipleAccounts) {
@@ -711,14 +719,170 @@ private fun AccountEntryRow(
             }
         }
 
-        // Metadata badges row: plan, concurrency, cap, balance
-        FlowRow(
+        // Line 2 (only if error or quota windows exist): flat single-line quota bar(s)
+        val statusError = login.lapsed.ifBlank { quota?.error.orEmpty() }
+        if (statusError.isNotBlank()) {
+            Text(
+                text = statusError,
+                color = c.amber,
+                fontSize = 11.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 33.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.amberSoft)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+            )
+        } else if (quota != null && quota.windows.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 33.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                quota.windows.take(3).forEach { w ->
+                    val meter = QuotaPaceMath.compute(w)
+                    val pct = meter.remainingPercent.toInt().coerceIn(0, 100)
+                    val qColor = when {
+                        pct <= 10 -> c.red
+                        pct <= 25 -> c.amber
+                        else -> c.quotaFill
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Text(
+                            text = w.name.ifBlank { "额度" },
+                            color = c.muted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(64.dp),
+                        )
+                        if (!meter.isTextOnly) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                                    .background(c.quotaTrack),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth((pct / 100f).coerceIn(0.04f, 1f))
+                                        .clip(CircleShape)
+                                        .background(qColor),
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Text(
+                            text = meter.rightLabel,
+                            color = c.fg2,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = MagpieMono,
+                            maxLines = 1,
+                        )
+                        if (meter.resetCaptionZh.isNotBlank()) {
+                            Text(
+                                text = meter.resetCaptionZh.removePrefix("重置 "),
+                                color = c.faint,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Line 3: Single flat horizontal-scroll action bar (NEVER multi-line wrapped!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 33.dp)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(start = 36.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (planText.isNotBlank()) {
-                PillBadge(planText)
+            if (quota != null && quota.checkinKey.isNotBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (checkedToday) c.greenSoft else c.accentSoft,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = !busy && !checkingIn, onClick = onCheckin),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (checkingIn) {
+                            CircularProgressIndicator(strokeWidth = 1.6.dp, color = c.accent, modifier = Modifier.size(11.dp))
+                        } else {
+                            Icon(
+                                Icons.Outlined.EventAvailable,
+                                contentDescription = null,
+                                tint = if (checkedToday) c.green else c.accent,
+                                modifier = Modifier.size(12.5.dp),
+                            )
+                        }
+                        Text(
+                            text = when {
+                                checkingIn -> "签到中"
+                                checkedToday -> "今日已签${if (!quota.checkin?.credit.isNullOrBlank()) " +${quota.checkin!!.credit}" else ""}"
+                                else -> "立即签到"
+                            },
+                            color = if (checkedToday) c.green else c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        val pastDots = quota.checkin?.past.orEmpty().takeLast(6)
+                        if (pastDots.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                pastDots.forEach { d ->
+                                    val dc = when (d.outcome) {
+                                        "claimed", "done" -> c.green
+                                        "action_required" -> c.amber
+                                        "inactive", "ineligible", "captcha", "own-app" -> c.faint
+                                        else -> c.red
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(dc),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                val autoOn = !quota.checkinOff
+                Surface(
+                    shape = CircleShape,
+                    color = if (autoOn) c.pill else c.card2,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = !busy) { onToggleAutoCheckin(!autoOn) },
+                ) {
+                    Text(
+                        text = if (autoOn) "自动签到:开" else "自动签到:关",
+                        color = if (autoOn) c.fg2 else c.muted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
             Surface(
                 shape = CircleShape,
@@ -727,131 +891,30 @@ private fun AccountEntryRow(
                     .clip(CircleShape)
                     .clickable(enabled = !busy, onClick = onEditConcurrency),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
-                        color = c.fg2,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-            if (capPct > 0.0) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.amberSoft,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !busy, onClick = onEditCap),
-                ) {
-                    Text(
-                        text = "上限 ${capPct.toInt()}%",
-                        color = c.amber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            }
-            if (!quota?.balance.isNullOrBlank()) {
-                PillBadge(quota!!.balance, bg = c.greenSoft, fg = c.green, mono = true)
-            }
-        }
-
-        // Live status / error / quota summary (mirrors ZCode's inline message in Image 4!)
-        val statusError = login.lapsed.ifBlank { quota?.error.orEmpty() }
-        if (statusError.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.amberSoft)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-            ) {
                 Text(
-                    text = statusError,
-                    color = c.amber,
-                    fontSize = 12.sp,
-                    lineHeight = 16.5.sp,
+                    text = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
+                    color = c.fg2,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
-        } else if (quota != null && quota.windows.isNotEmpty()) {
-            Column(
+            Surface(
+                shape = CircleShape,
+                color = if (capPct > 0.0) c.amberSoft else c.pill,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .clip(CircleShape)
+                    .clickable(enabled = !busy, onClick = onEditCap),
             ) {
-                quota.windows.take(3).forEach { w ->
-                    val meter = QuotaPaceMath.compute(w)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = w.name.ifBlank { "配额" },
-                            color = c.muted,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = meter.rightLabel,
-                            color = c.fg2,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = MagpieMono,
-                        )
-                        if (meter.resetCaptionZh.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(meter.resetCaptionZh, color = c.faint, fontSize = 10.5.sp)
-                        }
-                    }
-                }
+                Text(
+                    text = if (capPct > 0.0) "上限 ${capPct.toInt()}%" else "用量上限",
+                    color = if (capPct > 0.0) c.amber else c.fg2,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
-        }
-
-        // Action bar: 立即签到 (when supported!) + 用量上限 + 改名 + 移除
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 36.dp),
-        ) {
-            if (quota != null && quota.checkinKey.isNotBlank()) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.accentSoft,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !busy && !checkingIn, onClick = onCheckin),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (checkingIn) {
-                            CircularProgressIndicator(strokeWidth = 1.6.dp, color = c.accent, modifier = Modifier.size(12.dp))
-                        } else {
-                            Icon(Icons.Outlined.EventAvailable, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (checkingIn) "签到中…" else "立即签到",
-                            color = c.accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-            SmallActionChip(icon = Icons.Outlined.Speed, label = "用量上限", enabled = !busy, onClick = onEditCap)
+            SmallActionChip(icon = Icons.Outlined.Refresh, label = "刷新", enabled = !busy, onClick = onRefresh)
             SmallActionChip(icon = Icons.Outlined.Edit, label = "改名", enabled = !busy, onClick = onEditRename)
             SmallActionChip(
                 icon = Icons.Outlined.DeleteOutline,

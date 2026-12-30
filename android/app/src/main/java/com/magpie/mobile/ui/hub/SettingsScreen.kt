@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -106,6 +107,7 @@ fun SettingsScreen(
     onOpenRouting: () -> Unit,
     onOpenMasking: () -> Unit,
     onOpenGateway: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val c = MagpieTheme.colors
     val context = LocalContext.current
@@ -432,6 +434,13 @@ fun SettingsScreen(
                         subtitle = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR}) · ${logs.size} 行",
                         icon = Icons.Outlined.Terminal,
                         onClick = { showLogsSheet = true },
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "重新查看首次引导",
+                        subtitle = "5 页激活介绍与保活权限向导",
+                        icon = Icons.Outlined.AutoAwesome,
+                        onClick = onReplayOnboarding,
                     )
                 }
             }

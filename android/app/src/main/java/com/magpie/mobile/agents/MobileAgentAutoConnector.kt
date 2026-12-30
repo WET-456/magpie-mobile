@@ -26,6 +26,7 @@ data class AutoConnectOutcome(
     val headline: String,
     val detail: String,
     val needsSafGrant: Boolean = false,
+    val needsManual: Boolean = false,
     val safInitialUri: Uri? = null,
     val safHint: String = "",
 )
@@ -115,6 +116,77 @@ object MobileAgentAutoConnector {
             val (_, secret) = app.api.ensureCallerKeyForAgent(agentId, displayName)
             secret.ifBlank { "magpie" }
         }.getOrDefault("magpie")
+    }
+
+    /**
+     * Triggered automatically the moment a user enables an Agent (mirroring desktop Magpie):
+     * - Prioritizes Android 17+ safe IPC / Deep-Link channels (zero raw filesystem writes).
+     * - Succeeds silently when the target app supports automatic ingestion (`chatbox://`,
+     *   `RUN_COMMAND` IPC, or a previously authorized `DocumentsProvider`).
+     * - Returns `ok = false` with `needsManual = true` (and optional `needsSafGrant = true`)
+     *   so the UI only interrupts the user to request manual connection when auto-wiring fails.
+     */
+    suspend fun autoConnectOnEnable(
+        context: Context,
+        app: MagpieApplication,
+        agent: DetectedMobileAgent,
+        gatewayUrl: String,
+        protocol: AgentProtocol = AgentProtocol.OPENAI_CHAT,
+        termuxSub: TermuxSubAgent = TermuxSubAgent.CLAUDE,
+        selectedModel: String = "",
+        exposedModels: List<String> = emptyList(),
+    ): AutoConnectOutcome {
+        val agentId = agent.spec.id
+        val apiKey = ensureCallerKey(app, agentId, agent.spec.name)
+        val model = selectedModel.ifBlank { exposedModels.firstOrNull().orEmpty() }
+
+        val outcome = when (agentId) {
+            "chatbox" -> connectChatbox(context, gatewayUrl, apiKey, model, protocol)
+            "botdrop" -> connectBotDrop(context, app, gatewayUrl, apiKey, model, protocol, exposedModels)
+            "termux" -> connectTermux(context, app, gatewayUrl, apiKey, model, termuxSub)
+            "dsh-go" -> connectDshGo(context, app, gatewayUrl, apiKey)
+            "rikkahub" -> {
+                val payload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+                copyToClipboard(context, "RikkaHub ai-provider:v1", payload, "")
+                AutoConnectOutcome(
+                    ok = false,
+                    needsManual = true,
+                    headline = "RikkaHub 需手动粘贴导入",
+                    detail = "Android 沙箱隔离不允许外部静默写入 RikkaHub 私有数据；已自动生成专属密钥并复制 ai-provider:v1 导入串，请点击「手动接入」一键跳转或扫码导入。",
+                )
+            }
+            "kelivo" -> {
+                val payload = MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(gatewayUrl, apiKey)
+                copyToClipboard(context, "Kelivo ai-provider:v1", payload, "")
+                AutoConnectOutcome(
+                    ok = false,
+                    needsManual = true,
+                    headline = "Kelivo 需手动粘贴导入",
+                    detail = "Android 沙箱隔离不允许外部静默写入 Kelivo 私有数据；已自动复制全协议 ai-provider:v1 导入串，请点击「手动接入」导入。",
+                )
+            }
+            "cherrystudio" -> {
+                copyToClipboard(context, "Cherry Studio Magpie Key", apiKey, "")
+                AutoConnectOutcome(
+                    ok = false,
+                    needsManual = true,
+                    headline = "Cherry Studio 需手动填入地址",
+                    detail = "Cherry Studio 暂未开放无感配置写入接口；已复制专属密钥，请点击「手动接入」查看网关地址并快速拉起。",
+                )
+            }
+            else -> {
+                AutoConnectOutcome(
+                    ok = false,
+                    needsManual = true,
+                    headline = "自定义客户端需手动接入",
+                    detail = "已自动签发专属网关密钥，请点击「手动接入」复制地址、密钥或二维码。",
+                )
+            }
+        }
+        if (outcome.ok) {
+            app.prefs.setAgentLastSyncedAt(agentId)
+        }
+        return outcome
     }
 
     /**
@@ -252,33 +324,7 @@ object MobileAgentAutoConnector {
         protocol: AgentProtocol,
         exposedModels: List<String>,
     ): AutoConnectOutcome {
-        val safUriStr = app.prefs.agentSafTreeUri("botdrop")
-        if (hasPersistedSafGrant(context, safUriStr)) {
-            val treeUri = Uri.parse(safUriStr)
-            val written = withContext(Dispatchers.IO) {
-                runCatching {
-                    val existing = readTextFromSafTree(context, treeUri, ".openclaw/openclaw.json").orEmpty()
-                    val merged = MobileAgentConfigBuilder.mergeOpenClawJson(
-                        existingJson = existing,
-                        gatewayUrl = gatewayUrl,
-                        apiKey = apiKey,
-                        model = model,
-                        protocol = protocol,
-                        exposedModels = exposedModels,
-                    )
-                    writeTextToSafTree(context, treeUri, ".openclaw/openclaw.json", merged, "application/json")
-                }.getOrDefault(false)
-            }
-            if (written) {
-                return AutoConnectOutcome(
-                    ok = true,
-                    headline = "已直接写入 ~/.openclaw/openclaw.json",
-                    detail = "已合并更新 Magpie 网关与 ${exposedModels.size.coerceAtLeast(1)} 个模型配置，在 BotDrop 中即可直接使用。",
-                )
-            }
-        }
-
-        // Try official BotDrop RunCommandService (`app.botdrop.RUN_COMMAND`)
+        // 1. Prefer official BotDrop RunCommandService IPC first (Android 17+ safe, zero direct storage write)
         val mergedJson = MobileAgentConfigBuilder.mergeOpenClawJson(
             existingJson = "",
             gatewayUrl = gatewayUrl,
@@ -300,15 +346,43 @@ object MobileAgentAutoConnector {
         if (sent) {
             return AutoConnectOutcome(
                 ok = true,
-                headline = "已发送自动写入指令到 BotDrop",
-                detail = "已通过 app.botdrop.RUN_COMMAND 写入 ~/.openclaw/openclaw.json（如未开启外部调用，也可下方授权 SAF 目录直写）。",
+                headline = "已通过 IPC 自动写入 BotDrop",
+                detail = "已通过 app.botdrop.RUN_COMMAND 写入 ~/.openclaw/openclaw.json（无需文件写权限，适配 Android 17+）。",
             )
+        }
+
+        // 2. Fallback to persisted BotDrop DocumentsProvider IPC if already granted
+        val safUriStr = app.prefs.agentSafTreeUri("botdrop")
+        if (hasPersistedSafGrant(context, safUriStr)) {
+            val treeUri = Uri.parse(safUriStr)
+            val written = withContext(Dispatchers.IO) {
+                runCatching {
+                    val existing = readTextFromSafTree(context, treeUri, ".openclaw/openclaw.json").orEmpty()
+                    val merged = MobileAgentConfigBuilder.mergeOpenClawJson(
+                        existingJson = existing,
+                        gatewayUrl = gatewayUrl,
+                        apiKey = apiKey,
+                        model = model,
+                        protocol = protocol,
+                        exposedModels = exposedModels,
+                    )
+                    writeTextToSafTree(context, treeUri, ".openclaw/openclaw.json", merged, "application/json")
+                }.getOrDefault(false)
+            }
+            if (written) {
+                return AutoConnectOutcome(
+                    ok = true,
+                    headline = "已自动写入 ~/.openclaw/openclaw.json",
+                    detail = "已合并更新 Magpie 网关与 ${exposedModels.size.coerceAtLeast(1)} 个模型配置，在 BotDrop 中即可直接使用。",
+                )
+            }
         }
 
         return AutoConnectOutcome(
             ok = false,
-            headline = "需要一次目录授权以自动写入",
-            detail = "授权 BotDrop 主目录后，Magpie 将直接合并写入 ~/.openclaw/openclaw.json，后续永久一键静默同步。",
+            needsManual = true,
+            headline = "BotDrop 自动接入未完成",
+            detail = "BotDrop 未开启外部 RUN_COMMAND 且尚未授权 SAF 文档通道（Android 17+ 禁止跨应用裸写文件）。可选择手动复制命令，或授权一次 BotDrop 文档通道。",
             needsSafGrant = true,
             safHint = safHintFor("botdrop"),
         )
@@ -336,7 +410,24 @@ object MobileAgentAutoConnector {
             gatewayFiles = gatewayFiles,
         )
 
-        // 1. Prefer persisted SAF direct write if already granted (deterministic, immediate result)
+        // 1. Prefer official Termux RunCommandService IPC first (Android 17+ safe, zero direct storage write)
+        val script = MobileAgentConfigBuilder.buildPosixFilesWriteScript(targetFiles)
+        val sent = tryRunTermuxStyleCommand(
+            context = context,
+            pkg = "com.termux",
+            action = "com.termux.RUN_COMMAND",
+            serviceClass = "com.termux.app.RunCommandService",
+            script = script,
+        )
+        if (sent) {
+            return AutoConnectOutcome(
+                ok = true,
+                headline = "已通过 IPC 写入 Termux (${sub.label})",
+                detail = "已通过 com.termux.RUN_COMMAND 自动写入 ${targetFiles.keys.joinToString("、") { "~/$it" }}。",
+            )
+        }
+
+        // 2. Fallback to persisted Termux DocumentsProvider IPC if already granted
         val safUriStr = app.prefs.agentSafTreeUri("termux")
         if (hasPersistedSafGrant(context, safUriStr)) {
             val treeUri = Uri.parse(safUriStr)
@@ -354,32 +445,16 @@ object MobileAgentAutoConnector {
                 return AutoConnectOutcome(
                     ok = true,
                     headline = "已自动写入 ${sub.label} 配置",
-                    detail = "已直接写入 Termux：${writtenPaths.joinToString("、")}",
+                    detail = "已写入 Termux：${writtenPaths.joinToString("、")}",
                 )
             }
         }
 
-        // 2. Try official Termux RunCommandService (`com.termux.RUN_COMMAND`)
-        val script = MobileAgentConfigBuilder.buildPosixFilesWriteScript(targetFiles)
-        val sent = tryRunTermuxStyleCommand(
-            context = context,
-            pkg = "com.termux",
-            action = "com.termux.RUN_COMMAND",
-            serviceClass = "com.termux.app.RunCommandService",
-            script = script,
-        )
-        if (sent) {
-            return AutoConnectOutcome(
-                ok = true,
-                headline = "已下发自动写入到 Termux",
-                detail = "已通过 com.termux.RUN_COMMAND 写入 ${targetFiles.keys.joinToString("、") { "~/$it" }}（需 Termux 开启 allow-external-apps=true，或点下方 SAF 目录直写）。",
-            )
-        }
-
         return AutoConnectOutcome(
             ok = false,
-            headline = "授权 Termux 目录以一键直写",
-            detail = "授权一次 Termux 主目录后，Magpie 将直接写入 ${sub.label} 配置文件，无需手敲任何命令。",
+            needsManual = true,
+            headline = "Termux 自动接入未完成",
+            detail = "请先在 Termux 中开启 allow-external-apps=true，或点击「手动接入」复制单行配置脚本（也可授权 SAF 文档通道）。",
             needsSafGrant = true,
             safHint = safHintFor("termux"),
         )
@@ -404,16 +479,17 @@ object MobileAgentAutoConnector {
             if (written) {
                 return AutoConnectOutcome(
                     ok = true,
-                    headline = "已直写 dsh-go cordis.patch.yml",
-                    detail = "已自动合并写入 dsh-magpie-connect 网关与专属密钥（不覆盖你的其他插件配置）。",
+                    headline = "已自动同步 dsh-go 配置",
+                    detail = "已通过 DshDocumentsProvider 安全通道合并更新 cordis.patch.yml（含 30 分钟长流式超时）。",
                 )
             }
         }
 
         return AutoConnectOutcome(
             ok = false,
-            headline = "授权 dsh-go 文件目录以全自动写入",
-            detail = "dsh-go 原生提供 SAF 文件通道（DshDocumentsProvider）。授权一次后即可一键自动合并写入 cordis.patch.yml。",
+            needsManual = true,
+            headline = "dsh-go 自动接入未授权",
+            detail = "Android 17+ 禁止直接跨应用写文件；可授权一次 dsh-go 官方文档通道实现永久静默更新，或点击「手动接入」复制地址与 YAML。",
             needsSafGrant = true,
             safHint = safHintFor("dsh-go"),
         )

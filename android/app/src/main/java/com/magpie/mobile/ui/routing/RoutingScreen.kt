@@ -51,13 +51,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
+import com.magpie.mobile.agents.MobileAgentCatalog
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.safeSuspendCatching
@@ -109,6 +109,17 @@ fun RoutingScreen(
     val gatewayReady = status.phase == DaemonPhase.RUNNING
     val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
     val preloadVersion by app.preloader.preloadVersion.collectAsState()
+    val pinnedAgentIds by app.prefs.pinnedAgentIds.collectAsState()
+    val disabledAgentIds by app.prefs.disabledAgentIds.collectAsState()
+    val enabledAgentNames = remember(pinnedAgentIds, disabledAgentIds, preloadVersion) {
+        val detectedIds = cache.detectedAgents.filter { !it.installedPackage.isNullOrBlank() }.map { it.spec.id }.toSet()
+        MobileAgentCatalog.all
+            .filter { (it.id in pinnedAgentIds || it.id in detectedIds) && it.id !in disabledAgentIds }
+            .map { it.name }
+    }
+    val activeProviderNames = remember(preloadVersion, catalogVersion, cache.providers) {
+        cache.providers.filter { !it.off }.map { it.name.ifBlank { it.id } }
+    }
 
     LaunchedEffect(preloadVersion) {
         if (preloadVersion > 0L && cache.routingLoaded) {
@@ -185,24 +196,15 @@ fun RoutingScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Live counters card
-            item {
-                MagpieCard(cornerRadius = 22.dp) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            StatusDot(kind = if (gatewayReady) DotKind.LIVE else DotKind.IDLE, size = 7.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("实时调度", color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text("自动刷新", color = c.faint, fontSize = 11.5.sp)
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StageCounter(label = "请求", value = totals.requests.toString(), color = c.fg, modifier = Modifier.weight(1f))
-                            StageCounter(label = "改道", value = totals.rerouted.toString(), color = c.amber, modifier = Modifier.weight(1f))
-                            StageCounter(label = "错误", value = totals.errors.toString(), color = if (totals.errors > 0) c.red else c.muted, modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
+            // Animated Magpie Routing Stage (desktop-inspired 3-column live Bézier stage + counters)
+            item(key = "animated-stage") {
+                AnimatedRoutingStageCard(
+                    gatewayReady = gatewayReady,
+                    routes = routes,
+                    totals = totals,
+                    enabledAgentNames = enabledAgentNames,
+                    activeProviderNames = activeProviderNames,
+                )
             }
 
             // Routing groups
@@ -309,21 +311,6 @@ fun RoutingScreen(
                 editingGroup = null
             },
         )
-    }
-}
-
-@Composable
-private fun StageCounter(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    val c = MagpieTheme.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.card2)
-            .padding(vertical = 12.dp, horizontal = 12.dp),
-    ) {
-        Text(value, color = color, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, fontFamily = MagpieMono)
-        Spacer(Modifier.height(2.dp))
-        Text(label, color = c.muted, fontSize = 11.5.sp)
     }
 }
 

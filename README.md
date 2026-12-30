@@ -1,322 +1,169 @@
 <div align="center">
 
-<a href="https://usemagpie.ai"><img src="site/public/img/icon-256.png" width="112" alt="magpie"></a>
+<img src="site/public/img/icon-256.png" width="108" alt="Magpie Mobile">
 
-# magpie
+# Magpie Mobile
 
-### Your plans. Your data. Any agent.
+### 把 Magpie 装进口袋 —— 原生 Android AI 网关与手机端 Agent 调度中枢
 
-**Claude Code on your ChatGPT Pro. Codex on your Claude Max. Claude Desktop on your GLM Coding Plan.**<br>
-Add every plan you pay for once, and every agent can use all of them. When one runs out, the next takes over.<br>
-Memory, skills and MCP servers aren't tied to one agent either: switch agents and carry on.
+**统一管理你的订阅、中转站与 API Key，在本机暴露标准 OpenAI / Anthropic / Gemini `/v1` 网关。**<br>
+**专为手机重构的 Material 3 Expressive 原生体验 · 手机端 Agent 一键自动接入 · 社区插件排行榜 · 实时动态路由舞台。**
 
-[![Release](https://img.shields.io/github/v/release/yetone/magpie-releases?label=release&color=111111)](https://github.com/yetone/magpie-releases/releases/latest) [![Stars](https://img.shields.io/github/stars/yetone/magpie?style=flat&color=111111)](https://github.com/yetone/magpie/stargazers) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/vGSnD3ZKQF) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
-![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white) ![Termux](https://img.shields.io/badge/Termux-000000?logo=android&logoColor=white)
+[![Release](https://img.shields.io/github/v/release/zhsngchaojing-svg/magpie-mobile?label=Release&color=111111)](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest)
+[![Stars](https://img.shields.io/github/stars/zhsngchaojing-svg/magpie-mobile?style=flat&color=111111)](https://github.com/zhsngchaojing-svg/magpie-mobile/stargazers)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest)
+[![Kotlin](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-7F52FF?logo=kotlin&logoColor=white)](#技术架构)
+[![Upstream](https://img.shields.io/badge/Upstream-yetone%2Fmagpie-0A66C2)](https://github.com/yetone/magpie)
+[![License](https://img.shields.io/badge/License-MIT-111111)](LICENSE)
 
-Thanks to [Kimi](https://usemagpie.ai/go/kimi/readme) for supporting magpie and the open source community.
+> **如果 Magpie Mobile 对你有帮助，请点击右上角点亮一颗 ⭐ Star！**<br>
+> 你的每一颗 Star 都是持续跟进上游 Magpie 更新、适配更多手机 Agent 与插件的最大动力 🙏
 
-<sub>Sponsors</sub>
-
-<a href="https://usemagpie.ai/go/aigocode/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-aigocode-readme-dark.png"><img src="site/public/img/sponsor-aigocode-readme.png" width="200" height="50" alt="AIGoCode"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a><br>
-<a href="https://usemagpie.ai/go/packyapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-packyapi-dark.svg"><img src="site/public/img/sponsor-packyapi.svg" width="200" height="50" alt="PackyCode"></picture></a>
-
-**[Website](https://usemagpie.ai)** &nbsp;·&nbsp; **[Download](https://usemagpie.ai/#get)** &nbsp;·&nbsp; **[Docs](https://usemagpie.ai/docs/start)** &nbsp;·&nbsp; **[Reference](docs/reference.md)** &nbsp;·&nbsp; **[Plugins](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
-
-<br>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/agents-dark.png">
-  <img src="site/public/img/agents-light.png" width="900" alt="magpie's Agents page: Claude Code on Kimi K3, Codex on DeepSeek V4 Pro, Gemini CLI on GLM-5.3, each picked from one list">
-</picture>
+[立即下载正式版 APK](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest) · [核心特性](#核心特性) · [Full 与 Lite 版本对比](#full-与-lite-版本对比) · [支持的手机端 Agent](#支持的手机端-agent) · [本地构建](#本地构建) · [致谢上游](#致谢与说明)
 
 </div>
 
-<br>
+---
 
-## Is magpie for you?
+## 为什么做 Magpie Mobile？
 
-Each agent keeps its model in its own file, in its own format, with its own keys and base URLs. A subscription you pay for works in one agent and nowhere else. magpie puts all of that behind one app and one local gateway:
+桌面端 [Magpie](https://github.com/yetone/magpie) 非常强大，但直接把桌面 Web 控制台塞进手机屏幕并不好用：字体拥挤、桌面 CLI Agent（如 Claude Code / Codex）在手机上无法直接运行、后台保活容易被杀、操作也缺少移动端的手感。
 
-- **Pool every plan you pay for**: the Claude, ChatGPT, Copilot, Gemini or Grok plan you're signed in to, a coding plan sold as a key (GLM, Kimi Code, Volcengine, Bailian, StepFun), pay-as-you-go keys and local models. Every agent can use every one of them.
-- **Pick any model for any agent** from one list. magpie edits the one key that matters in the agent's own config.
-- **Keep going when a quota runs out**: a provider's next account takes over, and a routing group moves on to another model or provider, so the agent never sees the error. With one account and no group there is nothing to move to, and the error reaches the agent.
-- **Switch agents without starting over**: memory, skills, MCP servers and instructions are kept in magpie's **Library** on your own computer, and any agent you turn them on for can use them.
-- **Keep your secrets off the vendor's servers**: once you turn masking on in **Settings → Privacy & Security** (it's off by default), keys, passwords and emails in a prompt are masked on your computer before the request leaves it, and put back in the reply.
+**Magpie Mobile** 直接内嵌上游完整的 **Go 核心网关**（`libmagpie.so`）与可选 **Bun `1.5.0` 运行时**（`libmagpie_bun.so`），同时使用 **Jetpack Compose + Material 3 Expressive** 从零打造面向触屏的原生 Android 客户端：
 
-It's for you if you use more than one agent, more than one provider, or more than one account. If you use one agent on its vendor's own plan and that's enough, you don't need it.
+- **全站干脆触控 + 首帧预加载**：启动动画播放期间并行预加载全部页面与图标，切换任意标签页零卡顿、零多余按压变暗反馈。
+- **首次进入 5 页激活引导**：欢迎页 → 项目简介 → 开发者与交流群 → 通知/电池白名单/厂商自启一站式授权 → 就绪开始使用。
+- **前台服务保活加固**：专用持久通知通道、`START_STICKY` 自恢复、唤醒锁、电池优化白名单与主流国产 ROM 自启引导。
 
-Runs on macOS, Windows and Linux (menu bar app, window, TUI, web UI and CLI), in Docker, and on Termux.
+---
 
-## Quick start
+## 核心特性
 
-**1 · Install.** Download the app from **[usemagpie.ai](https://usemagpie.ai)**, or run:
+### 1. 手机端 Agent 一键自动接入（面向 Android 17+ 演进）
+- 打开任意手机 Agent 开关时自动生成专属调用密钥并尝试自动写入/拉起接入，仅在无法静默写入时清晰弹窗并引导一键复制/导入。
+- 优先采用 **Deep-Link / `RUN_COMMAND` IPC / `ai-provider:v1` 标准导入协议 / SAF 授权通道**，规避 Android 17+ 拦截跨应用裸写文件的限制。
 
-```sh
-curl -fsSL https://usemagpie.ai/install.sh | sh
+### 2. 账号额度、每日签到与模型细粒度配置
+- **供应商列表直接可见额度**：单行平铺展示账号余额、剩余额度进度条与「签到 / 已签到」胶囊，无需反复跳转「限制」页。
+- **完整移植 Magpie 签到体系**：支持顶部「一键全部签到」、账号级手动签到、自动每日签到开关与近 7 天签到记录点。
+- **独立模型设置页**：支持对中转站、官方 API 与插件订阅模型自定义开关、别名、定价及多账号容灾策略。
+
+### 3. 插件市场排行榜、精细分类与完整生态
+- **仿照桌面端 Magpie 插件榜单**：支持 **今日精选**（每日轮换）、**最多使用**、**最受欢迎**、**飙升趋势** 与 **本周下载榜**，支持已安装插件点赞（`♥`）。
+- **6 大精细分类 + 多维筛选**：`全部` / `订阅` / `中间件` / `隐私` / `工具` / `页面` / `Agent`，支持按来源（社区 / 第三方 / GitHub）、排序（热门 / 获赞 / 名称）及「仅未装」快速过滤。
+- **完整反代与扩展能力**：支持网页 OAuth（桌面 UA 自动抓取登录态）、插件参数 JSON 编辑、内置 15 项纯 Go 模块开关、以及 MCP 工具桥接（`/mcp/magpie/tools`）。
+
+### 4. 实时动态路由舞台
+- 仿照桌面端 Magpie 打造 **三列动画调度舞台**（手机 Agent → Magpie 喜鹊中枢 → 上游供应商）：平滑三次贝塞尔连线、持续流动虚线、请求/响应飞行光点、失败改道琥珀弧线与一键「重放 / 演示」。
+- 支持多账号/多供应商**容灾路由组**，支持智能、顺序、轮询、用量等调度策略，故障自动无缝切换。
+
+### 5. 全链路可观测性与隐私脱敏
+- 实时统计 Token 用量、费用趋势、逐笔请求明细、会话聚合与订阅配速条。
+- 内置请求前自动脱敏（API Key / 邮箱 / 手机号等替换为占位符，返回时无感还原）。
+- 支持局域网共享（LAN）与 WebDAV 配置同步。
+
+---
+
+## Full 与 Lite 版本对比
+
+前往 [Releases 页面](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest) 按需下载正式签名安装包：
+
+| 对比项 | **Full 完整版** (`com.magpie.mobile`) | **Lite 轻量版** (`com.magpie.mobile.lite`) |
+| --- | --- | --- |
+| 内嵌 Go 核心网关 (`libmagpie.so`) | ✅ 完整支持 (`arm64-v8a` + `x86_64`) | ✅ 完整支持 (`arm64-v8a` + `x86_64`) |
+| 内嵌 Bun `1.5.0` 插件运行时 | ✅ 内置（懒加载，不装插件不占内存） | ❌ 关闭（`MAGPIE_BUN=none`） |
+| API Key / 中转站 / 容灾路由组 / 脱敏 | ✅ 完整支持 | ✅ 完整支持 |
+| 社区反代订阅插件（Trae / Kiro / Qoder 等） | ✅ 完整支持 | ⚠️ 需使用 Full 版 |
+| 适用场景 | **绝大多数用户推荐** | 仅使用官方 API Key / 中转站，追求更小体积 |
+
+> 支持 **Full 与 Lite 共存安装**（不同包名），正式版 APK 均经过独立 Release 签名并支持后续平滑覆盖升级。
+
+---
+
+## 支持的手机端 Agent
+
+| 手机端 Agent | 自动接入方式 | 协议支持 |
+| --- | --- | --- |
+| **dsh-go** | 自动分配专属密钥 + 写入 / 复制 `cordis.patch.yml` | OpenAI / Anthropic / Gemini |
+| **RikkaHub** | 一键生成 `ai-provider:v1` 标准配置载荷导入 | OpenAI / Anthropic / Gemini |
+| **Cherry Studio** | 一键生成 `ai-provider:v1` 配置载荷导入 | OpenAI / Anthropic / Gemini |
+| **Kelivo** | 一键生成 `ai-provider:v1` 配置载荷导入 | OpenAI / Anthropic / Gemini |
+| **Chatbox** | 网关地址 + 专属 Key 快速接入 | OpenAI / Anthropic |
+| **BotDrop / OpenClaw** | 优先 `RUN_COMMAND` IPC 无文件写入，回退 SAF 授权 | OpenAI / Anthropic |
+| **Termux CLI** | 优先 Termux `RUN_COMMAND` IPC，支持 7 款 CLI 与 `skills/pull.sh` | Claude / Codex / Gemini / OpenCode 等 |
+| **自定义 Agent** | 专属调用方密钥 + 局域网 / 本机 `/v1` 端点 | 标准 OpenAI / Anthropic / Gemini |
+
+---
+
+## 技术架构
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│  Android App (Kotlin · Jetpack Compose · M3 Expressive)     │
+│  ├─ 五大原生视图：Agent · 供应商 · 路由舞台 · 观测 · 更多/插件  │
+│  ├─ AppPreloader：启动动画并行全量预加载 + 图标预热            │
+│  ├─ MagpieDaemonService：前台常驻保活 + 通知栏实时状态         │
+│  └─ AndroidCaExporter：导出系统受信任 CA 证书供 Go 校验 TLS    │
+├─────────────────────────────────────────────────────────────┤
+│  Embedded Magpie Go Core (libmagpie.so, arm64-v8a / x86_64) │
+│  ├─ 本机网关 http://127.0.0.1:3425 (/v1/* + /api/* + /mcp/*)│
+│  ├─ 4 处最小化 Android 适配补丁（完全保留上游桌面端兼容性）      │
+│  └─ 懒加载 Bun 1.5.0 插件宿主 (libmagpie_bun.so, 仅 Full 版)  │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-<sub>Mac builds are signed and notarised, every release file carries a GitHub Actions build attestation (`gh attestation verify <file> -R yetone/magpie-releases`), and every build updates itself. On Linux the script installs the desktop app, and on a desktop without WebKitGTK 4.1 installs it first with your package manager (sudo asks for your password); with no desktop, or no terminal to ask at, it installs the terminal build and says which package to add. `--gui` or `--tui` chooses. Behind a firewall, use `--proxy` or `--mirror`. With Nix, `nix profile install github:yetone/magpie-releases` (`#magpie-cli` for the terminal build; Linux and Apple silicon Macs, updated with each release). Or build it with Go: `git clone --depth 1 https://github.com/yetone/magpie && make -C magpie install` ([from source](docs/reference.md#from-source)), or use the [Docker image](https://usemagpie.ai/docs/docker). Remove magpie with `curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --uninstall`: it puts your agents back as they were, then takes off what the script installed (with magpie deleted already, it downloads one to put them back); your settings in `~/.config/magpie` stay unless you add `--purge`.</sub>
+---
 
-**2 · Add a provider.** Open magpie and go to **Providers → Add provider**. Pick a preset and paste a key, or sign in with a subscription.
+## 本地构建
 
-**3 · Pick a model** for each agent on the **Agents** page. Start a new session and it's on the new model.
+### 前置条件
+- Go `1.24+`（仓库当前验证环境：Go `1.27.5`）
+- JDK `17` + Android SDK（API 35）+ Android NDK（用于编译 `x86_64` `CGO=1` 核心）
 
-Or do it all from the terminal:
-
-```sh
-magpie provider add deepseek sk-…              # a preset needs only the key
-magpie claude deepseek/deepseek-v4-pro          # Claude Code on DeepSeek
-magpie codex moonshot/kimi-k2.5                 # Codex on Kimi
-magpie group add "Opus anywhere" models=claude/claude-opus-5-5,copilot/claude-opus-5.5 routing=smart
-magpie claude group/opus-anywhere               # fails over between subscriptions
-magpie save work && magpie use work             # profiles
-magpie quota                                    # what's left on every plan
-magpie settings set theme dark                  # every Settings switch, from the terminal
-magpie tool generate_image "a magpie, watercolour" -o hero.png   # magpie's image, vision and search tools, called directly
-magpie tui                                      # the whole thing, in a terminal
+### 1. 编译双架构 Go 核心
+```powershell
+# Windows PowerShell
+.\android\scripts\build-core.ps1
+```
+```bash
+# macOS / Linux
+./android/scripts/build-core.sh
 ```
 
-magpie finds the subscriptions your agents are signed in to by reading their sign-ins (Claude Code's and Codex's files, the Keychain). To keep it from reading them, turn off Settings → Privacy & Security → *Subscription accounts*, or run `magpie accounts discovery off` (`on` turns it back on). `MAGPIE_NO_ACCOUNTS=1` turns it off for one run without changing the saved setting. API-key providers work either way. `MAGPIE_NO_KEYCHAIN=1` keeps one run away from the system keychain only (macOS' Keychain, Linux's Secret Service, Windows' Credential Manager): no item is read, written or deleted, and sign-ins kept in files, such as Codex's `auth.json`, are read as before.
-
-## Supported agents
-
-<table>
-<tr><td>
-
-Claude Code · Claude Desktop · Claude Science · cc-haha · Codex · Gemini CLI · Antigravity CLI · Dim · OpenCode · OpenChamber · MiMo Code · DevEco Code · Pi · oh-my-pi · StepCode · MothX · PenguinHarness · Aside · OmO · Prime Agent · mu · Feynman · Goose · Cursor CLI · Cursor Private Inference · Zed · VS Code Chat · VS Code Insiders · VSCodium Chat · Zoo Code · JetBrains Air · Air (JetBrains IDEs) · Copilot (JetBrains) · Copilot CLI · GitHub Copilot · Crush · DeepSeek Harness · Reasonix Studio · Command Code · fx · Devin · Hermes Agent · Mister Morph · Kimi Code · jcode · Mistral Vibe · Bub · Qwen Code · Muse Code · Empryo · oi · nanobot · miniQ · Paimon · MiniMax Code · Droid · Cline · Qoder · Qoder CN · Grok Build CLI · Kigi · Grok App · ZCode · WorkBuddy · WorkBuddy AI · CodeBuddy · Pencil · Paseo · OpenPencil · OpenBot · Craft Agents · Tuanjie Cowork · NewMax · PopAgent · LiveAgent · Raycast · Tinycast · Wox · Juggler · NextAI Translator · DeepTutor · Kiro Crew · OpenMausBot · PI-Desktop · Pi Roam · T3 Code · OpenHanako · AtomCode · Open Code Review · Snow CLI · Alma · Shelley · Cindy · Lody · AionUi · Cherry Studio · Ante · AstrBot · QwenPaw · OpenClaw · Avibe · Kun · Nowledge Mem
-
-</td></tr>
-</table>
-
-magpie shows only the agents installed on your machine; setup notes for some of them are in the [reference](docs/reference.md#notes-on-some-agents). Anything else that takes a base URL can use the gateway too:
-
-```sh
-export OPENAI_BASE_URL=http://127.0.0.1:3425/v1     OPENAI_API_KEY=magpie
-export ANTHROPIC_BASE_URL=http://127.0.0.1:3425     ANTHROPIC_API_KEY=magpie
-export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:3425 GEMINI_API_KEY=magpie
+### 2. 下载 Bun Android 运行时（仅 Full 版需要）
+```powershell
+.\android\scripts\fetch-bun.ps1
 ```
 
-## How it fits together
-
-The gateway at `127.0.0.1:3425` speaks OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini, and translates between them, streaming, tool calls and reasoning included.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/architecture-dark.svg">
-  <img src="site/public/img/architecture.svg" alt="How magpie fits together: your agents send requests to the magpie gateway at 127.0.0.1:3425, which routes them through routing groups and plugins to your API keys, subscriptions and local models.">
-</picture>
-
-
-## What it does
-
-### Any model, any agent
-
-Click a value and a searchable list opens: every model of every provider you added, as `provider/model`. The agent's config is rewritten atomically, and its comments, order and formatting stay as they were. **Profiles** save every agent's setup under one name ("Budget", "Focus") and switch them all back in one move. Each agent can also have its own short list of models; a profile keeps that list too.
-
-<table>
-<tr>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/panel-dark.png">
-  <img src="site/public/img/panel-light.png" alt="The menu bar panel">
-</picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/picker-dark.png">
-  <img src="site/public/img/picker-light.png" alt="The model picker">
-</picture>
-</td>
-</tr>
-</table>
-
-### Privacy masking
-
-Agents put what they read into the prompt: an `.env`, a config file, a log with a token in it. With masking on, magpie swaps those values for placeholders on your computer before a request leaves it, and swaps them back in the reply. Your agent and your files keep the real values; what goes to the vendor has the placeholders.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/masking-dark.png">
-  <img src="site/public/img/masking-light.png" width="900" alt="Insights › Masking: 5,812 values kept from vendors in 7 days, flowing from Claude Code and Codex through magpie to OpenAI, Kimi and DeepSeek, and each request's masked values">
-</picture>
-
-| | |
-| :-- | :-- |
-| **Found two ways** | Rules for what is certain (API keys, private keys, tokens, emails, and card and ID numbers whose checksum adds up), and, if you want it, a model that runs on this computer for the names, addresses and passwords no rule can find (a 1.6 GB download, on the CPU) |
-| **Put back everywhere** | A value becomes a placeholder such as `{{API_KEY_k3v9x2mq}}`, and every placeholder in the reply turns back into its value: streamed text and tool-call arguments too, so a command the agent runs has the real key. Not in an image's address: an app loads that by itself, so a value there would go to whoever the address names |
-| **Nothing breaks** | A value gets the same placeholder every time, so the conversation, the prompt cache and thinking signatures stay valid. A value masked once is masked wherever it shows up later |
-| **Never on disk** | Values are held in memory only. The record keeps each value's kind, length and first characters. If masking is on and can't run, the request is held back (503), never sent as written |
-| **You can check it** | **Insights › Masking** lists every request it changed, with what the vendor got instead, side by side, and **Try it** in Settings shows what a text would become |
-| **Your rules** | Secrets and personal data each on or off, finer kinds (passport, IBAN, MAC, public IP…), your own words and patterns, and whether a value found is masked, only warned about, or held back (**Mask**, **Warn**, **Block**) |
-
-The cost: the model sees `{{API_KEY_…}}`, not the key, so a task about the value itself (why is this token refused?) can't be done on it. Put such values under **Never mask**. Masking covers what you send, not what comes back: a command the model writes runs with the real values, so read it before you allow it, as you would without masking. Rules can be wrong now and then; the Masking page is where you'd see it. It's off until you turn it on in **Settings → Privacy & Security**. Emails at names kept for examples (`example.com`, `.test`, `.invalid`) are left as written.
-
-### Providers
-
-Pick a preset, paste a key. Model lists come from the vendor, with names and reasoning levels filled in from [models.dev](https://models.dev), so a model released this morning is in your picker on the next refresh.
-
-> **Presets include** Anthropic · OpenAI · Google Gemini · Google Vertex AI · Amazon Bedrock (runtime and Mantle) · DeepSeek · Kimi · Zhipu GLM · MiniMax · StepFun · LongCat · Qwen · Baidu Qianfan · Tencent Cloud · Huawei Cloud MaaS · Volcengine Ark · Mistral · Voyage AI · Groq · Nous Portal · Meta Model API · xAI · OpenRouter · Vercel AI Gateway · Cloudflare Workers AI · GMI Cloud · Nebius Token Factory · Synthetic · ai& · Together · Fireworks · Fireworks Nexus · SiliconFlow · NVIDIA NIM · ModelScope · Ollama · LM Studio … and any OpenAI- or Anthropic-compatible URL.
-
-**Import** brings in the providers from CC Switch, Claude Code, Codex and Alma. **[Add to magpie](https://usemagpie.ai/docs/import)** links let a provider's website hand its config to magpie in one click. Each key and each account can go through a proxy of its own.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/add-dark.png">
-  <img src="site/public/img/add-light.png" width="900" alt="Add provider: subscriptions to sign in to, vendors, relays and local servers">
-</picture>
-
-### Subscriptions
-
-An agent you're signed in to is a subscription with models behind it, so magpie offers it as a provider to every other agent. Add several accounts per subscription and magpie fails over between them.
-
-- **Claude**: drives the real local `claude` binary and bridges your agent's tools over MCP
-- **Codex / ChatGPT**: your ChatGPT plan's models, in every other agent
-- **GitHub Copilot**, **Gemini (Code Assist)**, **Antigravity** (through your own agy CLI), **Grok (SuperGrok)** and more
-- **Any OpenCode auth plugin or pi package** from npm
-
-**Daily warm-up** starts each Claude and ChatGPT account's 5-hour window at the times you choose, or the moment the last one resets.
-
-### Routing groups
-
-A **routing group** is several models an agent picks as one, such as `group/daily-coding`. The gateway spreads requests over every member's keys and accounts:
-
-| Mode | What it does |
-| :-- | :-- |
-| **`smart`** | Of the subscriptions with quota left, use the one that renews soonest, so less is wasted at the reset |
-| **`order`** | Use the first model until it can't answer, then the next |
-| **`rotate`** | Move to the next member on each turn; with Stays on Auto, a DeepSeek API conversation stays while DeepSeek still has it cached |
-| **`usage`** | Use the least-used member first |
-| **`pace`** | Use the account with the most of its week left per hour until it resets |
-
-A conversation **stays with the account that answered it** while the vendor's prompt cache is worth keeping. Groups can contain groups. **[Intent routing](https://usemagpie.ai/docs/intent)** has a small model of your choice read each new turn, so tests go to the strong model and quick questions to the cheap one. The Routing view shows every decision live.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/routing-dark.png">
-  <img width="760" src="site/public/img/routing-light.png" alt="The Routing view: four agents through magpie to seven providers, live">
-</picture>
-
-<table>
-<tr>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/intent-trace-dark.png">
-  <img src="site/public/img/intent-trace-light.png" alt="An intent-routed turn, explained step by step">
-</picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/nested-routing-dark.png">
-  <img src="site/public/img/nested-routing-light.png" alt="A routing group inside a routing group">
-</picture>
-</td>
-</tr>
-</table>
-
-### Plugins
-
-```sh
-magpie plugin add opencode-gemini-auth   # an OpenCode plugin from npm
-magpie plugin login google-plugin        # its own sign-in flow, in magpie
+### 3. 构建正式签名 Release APK
+通过环境变量或未纳入 Git 的 `android/keystore.properties` 提供签名信息：
+```powershell
+cd android
+.\gradlew.bat testFullDebugUnitTest testLiteDebugUnitTest assembleFullRelease assembleLiteRelease
 ```
+产物输出于：
+- `android/app/build/outputs/apk/full/release/app-full-release.apk`
+- `android/app/build/outputs/apk/lite/release/app-lite-release.apk`
 
-Plugins run on [Bun](https://bun.sh), downloaded the first time one needs it. A plugin signs in, lists its models and makes each request; agents use those models like any other provider's. Browse **[magpie-community/plugins](https://github.com/magpie-community/plugins)**, or [write your own](https://usemagpie.ai/docs/plugins).
+---
 
-> **Wrote a plugin? Keep it in your own repository.** You don't need to send it to magpie-community/plugins. Give your GitHub repository the `magpie-plugin` topic, and magpie's Plugins page lists it within minutes, under your name.
+## 分支说明
 
-A plugin can also be **gateway middleware**: JavaScript that sees what every agent sends and gets back. `onRequest` can rewrite a request or turn it away, `onEvent` sees each streamed event, `onResponse` the whole reply. A hook that throws or runs too long leaves the request as it was.
+- **`mobile`（默认分支）**：Magpie Mobile Android 客户端源码、最小化 Go Android 适配补丁与构建脚本，定期同步合并上游更新。
+- **`main`**：保持与上游 [`yetone/magpie`](https://github.com/yetone/magpie) `main` 同步，方便跟踪差异与后续 Rebase / Merge。
 
-```js
-// alias.middleware.js — magpie plugin add ./alias.middleware.js
-export function onRequest(body, ctx) {
-  if (body.model === "fast") return { ...body, model: "deepseek/deepseek-chat" };
-}
-```
+---
 
-<details>
-<summary><b>Ready-made middleware</b>, most of it what <a href="https://github.com/QuantumNous/new-api">New API</a> does for its channels, with the same JSON</summary>
+## 致谢与说明
 
-<br>
+- 本项目基于优秀的开源项目 **[yetone/magpie](https://github.com/yetone/magpie)** 移植与二次开发，核心网关、插件协议与路由引擎均归功于上游作者与社区贡献者；原桌面端说明保留于 [README.zh-CN.md](README.zh-CN.md)。
+- 插件生态来自 **[magpie-community/plugins](https://github.com/magpie-community/plugins)** 与开源社区。
+- 本项目遵循与上游一致的 [MIT License](LICENSE)。
 
-| Package | What it does |
-| :-- | :-- |
-| `param-override` | New API's `param_override`: set, delete, move or rewrite request fields, under conditions, or turn a request away |
-| `model-map` | New API's `model_mapping`: send a model under another name; replies keep the name asked for |
-| `system-prompt` | Your system prompt on every request, or some agents' or models' |
-| `word-guard` | New API's sensitive-word filter: turn away or mask words in what users send, and in replies |
-| `think-tags` | Take `<think>…</think>` out of replies, or put `reasoning_content` into them |
+<div align="center">
 
-```sh
-magpie plugin add @magpie-community/middleware-model-map
-magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}'
-```
+**觉得好用？顺手点一个 ⭐ Star 支持一下吧！**
 
-Find them under Plugins › Discover › Gateway middleware. See [Gateway middleware](https://usemagpie.ai/docs/plugins#middleware).
+[![Star this repo](https://img.shields.io/badge/⭐%20给项目点颗%20Star-magpie--mobile-111111?style=for-the-badge)](https://github.com/zhsngchaojing-svg/magpie-mobile)
 
-</details>
-
-### Usage and cost
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/usage-dark.png">
-  <img src="site/public/img/usage-light.png" width="900" alt="The Usage page: balances, tokens, cache hit rate and cost">
-</picture>
-
-| | |
-| :-- | :-- |
-| **Tokens and cost** | Tokens, cache reads and writes, reasoning and calls, with cost at list price in dollars or yuan; set your own price for any model |
-| **Quota** | Balances and quota windows for every key, plan and account (`magpie quota`), and a reminder before a window renews with much of it unused |
-| **Sessions** | Every agent conversation with its cost and title, reopened in your terminal with one click |
-| **Context** | How full each request's context window is, how much came from the cache, and what fills it |
-| **Bills** | By account and by upstream key, and OTLP export to your own observability stack |
-
-### Sharing
-
-| | |
-| :-- | :-- |
-| **Local network** | Turn on *Share on local network* and give each client a named gateway key with its own daily, weekly or monthly token and cost limit |
-| **[Remote magpie](https://usemagpie.ai/docs/remote)** | A laptop uses the providers, accounts and groups of the magpie on your desktop, and still wires its own agents |
-| **[Docker](https://usemagpie.ai/docs/docker)** | Run `ghcr.io/yetone/magpie` on a server or a NAS and manage it from the web UI |
-| **Sync** | Back up to a file, or sync machines over WebDAV (Nutstore, Nextcloud…), S3, or an encrypted GitHub repository backup |
-
-### Also
-
-- **Library**: write instructions, MCP servers, skills and subagents once; magpie writes them into each agent's files in its format, and removes only what it wrote.
-- **Web search for any model**: a model that can't search gets magpie's search: a provider that can, or search APIs (Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Ollama, Doubao Search on Volcengine, Yuanbao Search on Tencent Cloud, TinyFish, Jina, Context.dev, Keenable, SearXNG), asked in the order you drag them into, each one able to be switched off without losing its key. An API can hold several keys: searches take turns over them (or use them in order with `pick=order`), a key refused lately is asked last, and Tavily keys show what each has used of its limit, in Settings and in `magpie search`. Any agent can mount the same search as an MCP server, with a `web_search` tool and a `web_fetch` tool that reads a page by its URL.
-- **Images and video**: an image tool for any agent over MCP, with the model you choose, and videos with a Grok subscription or a MiniMax API key (MiniMax H3).
-- **Agents kept current**: the Agents page shows each CLI's version, updates it the way it was installed, and gives the commands for the ones you don't have.
-- **WSL**: on Windows, agents inside WSL distros are wired too, and their sessions counted.
-- **Keep awake**, light and dark, and your theme's look on [Omarchy](https://omarchy.org).
-
-## Documentation
-
-| | |
-| :-- | :-- |
-| **[Get started](https://usemagpie.ai/docs/start)** | The guided tour |
-| **[Reference](docs/reference.md)** | Every agent, provider option, gateway endpoint, CLI command and file |
-| **[Plugins](https://usemagpie.ai/docs/plugins)** | Use plugins and write your own |
-| **[Intent routing](https://usemagpie.ai/docs/intent)** | Route each turn by what it asks for |
-| **[Import links](https://usemagpie.ai/docs/import)** | "Add to magpie" buttons for provider websites |
-| **[Remote magpie](https://usemagpie.ai/docs/remote)** | Use one magpie's providers and groups from your other computers |
-| **[Docker](https://usemagpie.ai/docs/docker)** | Run magpie on a server or a NAS |
-
-## Privacy
-
-Your prompts, replies, keys and accounts go only to the providers you use, and with [privacy masking](#privacy-masking) on, the secrets in them don't go even there. If you say yes when magpie asks, the descriptions in the markets, and those of your installed skills (asked about apart, and again before they would go to another provider), are translated by a model of yours: only the descriptions go to its provider, and Off in **Settings → Models → Advanced → Translation** stops both. A page `web_fetch` reads is read by magpie itself, unless you pick a plugin's search API under **Settings → Models → Web search → Read pages with**: then the page's URL goes to that API's vendor (only a URL at a public address; one on this computer or your network never does). Once a day a released magpie tells us it is in use: a random id, its version and system, and which agents, providers and models it is used with, by magpie's own ids (a provider you added yourself is only `custom`), which of the plugins Discover lists are installed and which of the Library market’s MCP servers you use, by their market ids, and which routing groups, rules and instructions shared on usemagpie.ai you imported, by their share ids, so they can show how many use each one, and for each partner listed first in the add sheet (the end of the Providers page has it too) or the Plugins page, how many times a day it was shown, opened and added, and how many times the Plugins page was opened (counts only). No names, URLs, accounts, keys, prompts or usage. Turn part or all of it off in **Settings → Privacy & Security**, or with `DO_NOT_TRACK=1`. The MCP servers magpie starts, or writes into an agent's config, are asked not to send telemetry of their own: `DO_NOT_TRACK=1`, and the variable a known server reads (chrome-devtools-mcp, codegraph and others); a value you set on a server is kept, and **Library → MCP → Advanced** turns this off. A partner's website and key links go through `usemagpie.ai/go/…`, which counts the click, and usemagpie.ai counts fetches of the partner list; the server sees these whatever the settings, and keeps no id or address. Icons named by a plugin, an import link or the library are fetched through `usemagpie.ai/api/icon`, so their hosts see Cloudflare's address, not yours; the server only passes the picture on, and counts and keeps nothing. An artifact, routing group, rule or set of instructions you share goes to usemagpie.ai, with each version after, until you stop sharing it (an artifact shared on the local network goes to no site); a shared group names a provider you added yourself only `custom`, and carries no key. A visitor who signs in on a shared page by email gets a code through Cloudflare Email Service; the site keeps a hash of the address, never the address. The [Privacy page](https://usemagpie.ai/docs/privacy) lists everything magpie sends by itself, with an example and every switch; the [reference](docs/reference.md#counting-users) has the rules.
-
-## Community
-
-Questions, ideas, or a model that won't show up? Tell us on **[Discord](https://discord.gg/vGSnD3ZKQF)**. That is where feedback goes.
-
-**This repository doesn't take pull requests.** Only maintainers can open them. If you'd like a fix or a feature, describe it on Discord and we'll build it.
-
-If magpie saved you from editing one more config file, **a ⭐ helps others find it.**
-
-<a href="https://star-history.com/#yetone/magpie&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yetone/magpie&type=Date&theme=dark">
-    <img src="https://api.star-history.com/svg?repos=yetone/magpie&type=Date" width="600" alt="Star history">
-  </picture>
-</a>
-
-## License
-
-[MIT](LICENSE)
-
-magpie is not affiliated with [Apache Magpie](https://magpie.apache.org) or the [Apache Software Foundation](https://apache.org).
+</div>

@@ -25,12 +25,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,7 +89,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -189,8 +186,8 @@ fun ExpressiveLoadingIndicator(
 }
 
 /**
- * T3 Code Mobile / Orca Mobile borderless rounded white card surface on soft gray canvas,
- * enhanced with Material 3 Expressive tactile press-scale spring when interactive.
+ * T3 Code Mobile / Orca Mobile borderless rounded white card surface on soft gray canvas.
+ * Uses zero-ripple crisp tapping matching the bottom navigation bar.
  */
 @Composable
 fun MagpieCard(
@@ -201,27 +198,16 @@ fun MagpieCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.982f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 900f),
-        label = "card-press-scale",
-    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .then(
                 if (onClick != null) {
                     Modifier
                         .clip(shape)
                         .clickable(
-                            interactionSource = interaction,
-                            indication = LocalIndication.current,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
                             onClick = onClick,
                         )
                 } else {

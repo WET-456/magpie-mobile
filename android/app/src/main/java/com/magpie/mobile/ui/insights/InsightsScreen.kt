@@ -1,5 +1,6 @@
 package com.magpie.mobile.ui.insights
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -120,6 +123,7 @@ fun InsightsScreen(
     status: DaemonStatus,
 ) {
     val c = MagpieTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val cache = app.uiCache
@@ -136,6 +140,8 @@ fun InsightsScreen(
     var usage by remember { mutableStateOf<UsageResponse?>(cache.usageByPeriod[period]) }
     var quotas by remember { mutableStateOf(cache.quotas) }
     var refreshingQuotaKey by remember { mutableStateOf<String?>(null) }
+    var checkingInKey by remember { mutableStateOf<String?>(null) }
+    var checkingInAll by remember { mutableStateOf(false) }
 
     // Request ledger bottom sheet
     var showLedgerSheet by remember { mutableStateOf(false) }
@@ -325,6 +331,8 @@ fun InsightsScreen(
                             quotas = quotas,
                             loading = (loading || !hasLoadedQuotas) && quotas.isEmpty(),
                             refreshingQuotaKey = refreshingQuotaKey,
+                            checkingInKey = checkingInKey,
+                            checkingInAll = checkingInAll,
                             onRefreshQuota = { item ->
                                 val key = "${item.provider}:${item.user}"
                                 refreshingQuotaKey = key
@@ -336,6 +344,47 @@ fun InsightsScreen(
                                         cache.quotasLoaded = true
                                     }.onFailure { errorMsg = it.message ?: "刷新配额失败" }
                                     refreshingQuotaKey = null
+                                }
+                            },
+                            onCheckinQuota = { item ->
+                                if (item.checkinKey.isBlank()) return@LimitsTabContent
+                                checkingInKey = item.checkinKey
+                                scope.launch {
+                                    safeSuspendCatching { app.api.checkinAccount(item.checkinBy, item.checkinKey) }
+                                        .onSuccess { r ->
+                                            val label = item.name.ifBlank { item.provider }
+                                            val msg = when (r.outcome) {
+                                                "claimed", "done" -> "$label 签到成功${if (r.credit.isNotBlank()) " +${r.credit}" else ""}"
+                                                else -> r.msg.ifBlank { "$label：${r.outcome.ifBlank { "已完成" }}" }
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            safeSuspendCatching { app.api.getQuotas(asked = false) }.onSuccess {
+                                                quotas = it
+                                                cache.quotas = it
+                                                cache.quotasLoaded = true
+                                            }
+                                        }
+                                        .onFailure { Toast.makeText(context, "签到失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                    checkingInKey = null
+                                }
+                            },
+                            onCheckinAll = {
+                                val targets = quotas.filter { it.checkinKey.isNotBlank() && !it.off }
+                                if (targets.isEmpty() || checkingInAll) return@LimitsTabContent
+                                checkingInAll = true
+                                scope.launch {
+                                    var ok = 0
+                                    targets.forEach { q ->
+                                        safeSuspendCatching { app.api.checkinAccount(q.checkinBy, q.checkinKey) }
+                                            .onSuccess { r -> if (r.outcome == "claimed" || r.outcome == "done") ok++ }
+                                    }
+                                    safeSuspendCatching { app.api.getQuotas(asked = false) }.onSuccess {
+                                        quotas = it
+                                        cache.quotas = it
+                                        cache.quotasLoaded = true
+                                    }
+                                    checkingInAll = false
+                                    Toast.makeText(context, "一键全部签到完成（$ok/${targets.size}）", Toast.LENGTH_SHORT).show()
                                 }
                             },
                         )
@@ -398,7 +447,11 @@ private fun LimitsTabContent(
     quotas: List<SubscriptionQuotaItem>,
     loading: Boolean,
     refreshingQuotaKey: String?,
+    checkingInKey: String?,
+    checkingInAll: Boolean,
     onRefreshQuota: (SubscriptionQuotaItem) -> Unit,
+    onCheckinQuota: (SubscriptionQuotaItem) -> Unit,
+    onCheckinAll: () -> Unit,
 ) {
     val c = MagpieTheme.colors
 
@@ -411,14 +464,62 @@ private fun LimitsTabContent(
         return
     }
 
+    val checkinCount = remember(quotas) { quotas.count { it.checkinKey.isNotBlank() && !it.off } }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (checkinCount > 0) {
+            item(key = "checkin-all-bar") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = c.card2,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.EventAvailable, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "每日签到 · $checkinCount 个账号支持",
+                            color = c.fg,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = c.ink,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = !checkingInAll, onClick = onCheckinAll),
+                        ) {
+                            Text(
+                                text = if (checkingInAll) "签到中…" else "一键全部签到",
+                                color = c.onInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         items(quotas, key = { "${it.provider}:${it.user}" }) { item ->
             val key = "${item.provider}:${item.user}"
             val refreshing = refreshingQuotaKey == key
+            val checking = checkingInKey != null && checkingInKey == item.checkinKey
+            val checkedToday = item.checkin?.outcome == "claimed" || item.checkin?.outcome == "done"
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = c.card2,
@@ -439,7 +540,7 @@ private fun LimitsTabContent(
                                 Text(
                                     text = item.name.ifBlank { item.provider },
                                     color = c.fg,
-                                    fontSize = 17.sp,
+                                    fontSize = 16.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -453,15 +554,88 @@ private fun LimitsTabContent(
                                 Text(sub, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                        if (item.checkinKey.isNotBlank()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (checkedToday) c.greenSoft else c.accentSoft,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !checking) { onCheckinQuota(item) },
+                            ) {
+                                Text(
+                                    text = when {
+                                        checking -> "签到中"
+                                        checkedToday -> "已签到"
+                                        else -> "签到"
+                                    },
+                                    color = if (checkedToday) c.green else c.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
                         IconButton(
                             onClick = { onRefreshQuota(item) },
                             enabled = !refreshing,
                             modifier = Modifier.size(32.dp),
                         ) {
                             if (refreshing) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.quotaFill, modifier = Modifier.size(15.dp))
+                                ExpressiveLoadingIndicator(color = c.quotaFill, size = 18.dp)
                             } else {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "刷新额度", tint = c.muted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    if (item.checkin != null && (item.checkin.outcome.isNotBlank() || item.checkin.past.isNotEmpty())) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val ciText = buildString {
+                                when (item.checkin.outcome) {
+                                    "claimed", "done" -> {
+                                        append("今日已签到")
+                                        if (item.checkin.credit.isNotBlank()) append(" +${item.checkin.credit}")
+                                        if (item.checkin.streak > 0) append(" · 连签 ${item.checkin.streak} 天")
+                                    }
+                                    "ineligible" -> append("暂不符合签到条件")
+                                    "inactive" -> append("暂无签到活动")
+                                    "captcha" -> append("需验证码手动签到")
+                                    "own-app" -> append("需在官方 App 内签到")
+                                    else -> append(item.checkin.msg.ifBlank { "签到状态：${item.checkin.outcome}" })
+                                }
+                            }
+                            Text(
+                                text = ciText,
+                                color = if (checkedToday) c.green else c.muted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val past = item.checkin.past.takeLast(6)
+                            if (past.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    past.forEach { d ->
+                                        val dc = when (d.outcome) {
+                                            "claimed", "done" -> c.green
+                                            "action_required" -> c.amber
+                                            "inactive", "ineligible", "captcha", "own-app" -> c.faint
+                                            else -> c.red
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(dc),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

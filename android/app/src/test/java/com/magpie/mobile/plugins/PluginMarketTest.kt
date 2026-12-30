@@ -1,5 +1,6 @@
 package com.magpie.mobile.plugins
 
+import com.magpie.mobile.data.PluginCountStat
 import com.magpie.mobile.data.PluginEntryItem
 import com.magpie.mobile.data.PluginGithubRepo
 import com.magpie.mobile.data.PluginListingItem
@@ -8,6 +9,7 @@ import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.data.PluginSubMethod
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -189,5 +191,90 @@ class PluginMarketTest {
         assertEquals("Extra Tools", merged[1].name)
         assertEquals("tools", merged[1].kind)
         assertEquals(42, merged[1].github?.stars)
+    }
+
+    @Test
+    fun fineGrainedCategorySourceAndSortMatchDesktopOrder() {
+        val items = listOf(
+            PluginListingItem(`package` = "@magpie-community/opencode-kiro-auth", name = "Kiro", kind = "", community = true, npm = PluginNpmMeta(weekly = 500)),
+            PluginListingItem(`package` = "@magpie-community/middleware-alias", name = "Alias", kind = "middleware", community = true),
+            PluginListingItem(`package` = "third-hooks", name = "Hooks", kind = "hooks", community = false),
+            PluginListingItem(`package` = "third-privacy", name = "Privacy", kind = "privacy", community = false),
+            PluginListingItem(`package` = "third-tools", name = "Tools", kind = "tools", community = false),
+            PluginListingItem(`package` = "@magpie-community/page-fleet", name = "Fleet", kind = "page", community = true),
+            PluginListingItem(`package` = "github:alice/ag", name = "Ag", kind = "agent", github = PluginGithubRepo(repo = "alice/ag")),
+        )
+        assertEquals(listOf("Kiro"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.SUBSCRIPTION) }.map { it.name })
+        assertEquals(listOf("Alias", "Hooks"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.MIDDLEWARE) }.map { it.name })
+        assertEquals(listOf("Privacy"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.PRIVACY) }.map { it.name })
+        assertEquals(listOf("Tools"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.TOOLS) }.map { it.name })
+        assertEquals(listOf("Fleet"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.PAGE) }.map { it.name })
+        assertEquals(listOf("Ag"), items.filter { PluginMarket.matchesCategory(it, PluginCategoryFilter.AGENT) }.map { it.name })
+
+        assertEquals(3, items.count { PluginMarket.matchesSource(it, PluginSourceFilter.COMMUNITY) })
+        assertEquals(3, items.count { PluginMarket.matchesSource(it, PluginSourceFilter.THIRD_PARTY) })
+        assertEquals(1, items.count { PluginMarket.matchesSource(it, PluginSourceFilter.GITHUB) })
+
+        val counts = mapOf(
+            "@magpie-community/page-fleet" to PluginCountStat(users = 200, likes = 90),
+            "@magpie-community/opencode-kiro-auth" to PluginCountStat(users = 400, likes = 40),
+        )
+        assertEquals(
+            "@magpie-community/opencode-kiro-auth",
+            PluginMarket.sortListings(items, counts, PluginSortMode.HOT).first().`package`,
+        )
+        assertEquals(
+            "@magpie-community/page-fleet",
+            PluginMarket.sortListings(items, counts, PluginSortMode.LIKED).first().`package`,
+        )
+        assertEquals(
+            "Ag",
+            PluginMarket.sortListings(items, counts, PluginSortMode.NAME).first().name,
+        )
+    }
+
+    @Test
+    fun computeWeekPicksMirrorsDesktopLeaderboardAndFallback() {
+        val listings = listOf(
+            PluginListingItem(`package` = "p1", name = "One", community = true, npm = PluginNpmMeta(weekly = 900)),
+            PluginListingItem(`package` = "p2", name = "Two", community = true, npm = PluginNpmMeta(weekly = 700)),
+            PluginListingItem(`package` = "p3", name = "Three", community = true, npm = PluginNpmMeta(weekly = 500)),
+            PluginListingItem(`package` = "t1", name = "Trend1", community = true),
+            PluginListingItem(`package` = "t2", name = "Trend2", community = true),
+            PluginListingItem(`package` = "t3", name = "Trend3", community = true),
+            PluginListingItem(`package` = "t4", name = "Trend4", community = true),
+            PluginListingItem(`package` = "t5", name = "Trend5", community = true),
+            PluginListingItem(`package` = "t6", name = "Trend6", community = true),
+        )
+        val counts = mapOf(
+            "p1" to PluginCountStat(users = 1000, likes = 50, fresh = 5),
+            "p2" to PluginCountStat(users = 800, likes = 120, fresh = 5),
+            "p3" to PluginCountStat(users = 600, likes = 80, fresh = 5),
+            "t1" to PluginCountStat(users = 100, likes = 20, fresh = 4),
+            "t2" to PluginCountStat(users = 90, likes = 15, fresh = 3),
+            "t3" to PluginCountStat(users = 80, likes = 10, fresh = 2),
+            // 3 fast-growing plugins NOT in top 5 used/liked
+            "t4" to PluginCountStat(users = 15, likes = 0, fresh = 10),
+            "t5" to PluginCountStat(users = 12, likes = 0, fresh = 6),
+            "t6" to PluginCountStat(users = 10, likes = 0, fresh = 4),
+        )
+        val installed = listOf(PluginEntryItem(spec = "p1@1.0.0"))
+        val picksDay0 = PluginMarket.computeWeekPicks(listings, counts, installed, todayEpochDay = 0L)
+        val picksDay1 = PluginMarket.computeWeekPicks(listings, counts, installed, todayEpochDay = 1L)
+
+        // Today's pick skips already-installed p1 and rotates across epoch days
+        assertNotNull(picksDay0.day)
+        assertEquals("p2", picksDay0.day?.`package`)
+        assertEquals("p3", picksDay1.day?.`package`)
+
+        assertEquals(listOf("p1", "p2", "p3", "t1", "t2"), picksDay0.used.map { it.`package` })
+        assertEquals(listOf("p2", "p3", "p1", "t1", "t2"), picksDay0.liked.map { it.`package` })
+        assertEquals(listOf("t4", "t5", "t6"), picksDay0.trending.map { it.`package` })
+
+        // Offline / empty counts falls back to npm weekly downloads cleanly
+        val offlinePicks = PluginMarket.computeWeekPicks(listings, emptyMap(), emptyList(), todayEpochDay = 0L)
+        assertEquals("p1", offlinePicks.day?.`package`)
+        assertTrue(offlinePicks.used.isEmpty())
+        assertEquals(listOf("p1", "p2", "p3"), offlinePicks.downloaded.map { it.`package` })
     }
 }
