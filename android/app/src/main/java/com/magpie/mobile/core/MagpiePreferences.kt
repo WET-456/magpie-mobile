@@ -93,6 +93,12 @@ class MagpiePreferences(context: Context) {
             sp.edit().putBoolean(KEY_AUTO_START_BOOT, value).apply()
         }
 
+    var lastBootStartStatus: String
+        get() = sp.getString(KEY_LAST_BOOT_STATUS, "") ?: ""
+        set(value) {
+            sp.edit().putString(KEY_LAST_BOOT_STATUS, value).apply()
+        }
+
     fun setThemeMode(mode: ThemeMode) {
         sp.edit().putString(KEY_THEME, mode.name).apply()
         _themeMode.value = mode
@@ -176,6 +182,20 @@ class MagpiePreferences(context: Context) {
         sp.edit().putString("agent_model_$agentId", model).apply()
     }
 
+    fun agentSafTreeUri(agentId: String): String =
+        sp.getString("agent_saf_tree_$agentId", "") ?: ""
+
+    fun setAgentSafTreeUri(agentId: String, uri: String) {
+        sp.edit().putString("agent_saf_tree_$agentId", uri).apply()
+    }
+
+    fun agentLastSyncedAt(agentId: String): Long =
+        sp.getLong("agent_synced_at_$agentId", 0L)
+
+    fun setAgentLastSyncedAt(agentId: String, millis: Long = System.currentTimeMillis()) {
+        sp.edit().putLong("agent_synced_at_$agentId", millis).apply()
+    }
+
     fun isAgentEnabled(agentId: String): Boolean =
         agentId in _pinnedAgentIds.value && agentId !in _disabledAgentIds.value
 
@@ -213,6 +233,7 @@ class MagpiePreferences(context: Context) {
         private const val KEY_LANG = "language"
         private const val KEY_WAKE_LOCK = "keep_wake_lock"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
+        private const val KEY_LAST_BOOT_STATUS = "last_boot_status"
         private const val KEY_TAB_ROUTING = "tab_show_routing"
         private const val KEY_TAB_PLUGINS = "tab_show_plugins"
         private const val KEY_TAB_MASKING = "tab_show_masking"

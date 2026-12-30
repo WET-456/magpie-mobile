@@ -94,7 +94,10 @@ fun MagpieIcon(
             val request = remember(source.url, epoch) {
                 ImageRequest.Builder(context)
                     .data(source.url)
-                    .crossfade(true)
+                    .memoryCacheKey(source.url)
+                    .diskCacheKey(source.url)
+                    .size(128)
+                    .crossfade(120)
                     .build()
             }
             AsyncImage(
@@ -124,8 +127,8 @@ fun MagpieIcon(
 fun MagpieLogoTile(
     icon: String?,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
-    cornerRadius: Dp = (size.value * 0.28f).dp,
+    size: Dp = 40.dp,
+    cornerRadius: Dp = (size.value * 0.30f).dp,
     fallback: ImageVector = Icons.Outlined.Extension,
     container: Color = MagpieTheme.colors.pill,
     dimmed: Boolean = false,
@@ -139,13 +142,13 @@ fun MagpieLogoTile(
             .size(size)
             .clip(shape)
             .background(container)
-            .border(0.6.dp, c.line.copy(alpha = if (c.isDark) 0.55f else 0.8f), shape)
+            .border(0.5.dp, c.line.copy(alpha = if (c.isDark) 0.42f else 0.50f), shape)
             .alpha(if (dimmed) 0.55f else 1f),
         contentAlignment = Alignment.Center,
     ) {
         MagpieIcon(
             icon = icon,
-            size = (size.value * 0.57f).dp,
+            size = (size.value * 0.53f).dp,
             fallback = fallback,
             tint = c.fg,
             fallbackTint = c.fg2,
@@ -154,7 +157,7 @@ fun MagpieLogoTile(
                     Text(
                         text = text.take(2).uppercase(),
                         color = c.fg2,
-                        fontSize = (size.value * 0.34f).sp,
+                        fontSize = (size.value * 0.32f).sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.3).sp,
                         maxLines = 1,

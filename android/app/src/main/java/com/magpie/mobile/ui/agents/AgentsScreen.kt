@@ -1,7 +1,10 @@
 package com.magpie.mobile.ui.agents
 
+import android.app.Activity
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,10 +30,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Launch
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -38,13 +42,13 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -75,6 +80,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,13 +91,18 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.agents.AgentConfigSnippet
 import com.magpie.mobile.agents.AgentProtocol
+import com.magpie.mobile.agents.AutoConnectOutcome
 import com.magpie.mobile.agents.DetectedMobileAgent
+import com.magpie.mobile.agents.MobileAgentAutoConnector
 import com.magpie.mobile.agents.MobileAgentCatalog
 import com.magpie.mobile.agents.MobileAgentConfigBuilder
 import com.magpie.mobile.agents.MobileAgentSpec
 import com.magpie.mobile.agents.TermuxSubAgent
+import com.magpie.mobile.core.CatalogReconcileMath
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.KeepAliveHelper
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.GatewayProbeResult
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.MagpieCard
@@ -149,6 +162,9 @@ fun AgentsScreen(
     var showManageSheet by remember { mutableStateOf(false) }
     var activeWireAgent by remember { mutableStateOf<DetectedMobileAgent?>(null) }
     var modelPickerTarget by remember { mutableStateOf<MobileAgentSpec?>(null) }
+    var connectingAgentId by remember { mutableStateOf<String?>(null) }
+    var pendingSafAgent by remember { mutableStateOf<DetectedMobileAgent?>(null) }
+    var syncVersion by remember { mutableIntStateOf(0) }
 
     var selectedModels by remember {
         mutableStateOf(
@@ -157,53 +173,140 @@ fun AgentsScreen(
     }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            if (cache.detectedAgents.isNotEmpty()) detected = cache.detectedAgents
+            modelOptions = cache.modelOptions
+            servedModels = cache.servedModels
+            recentAgents = cache.recentAgents
+            selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
+        }
+    }
+
+    LaunchedEffect(catalogVersion) {
+        if (catalogVersion > 0L) {
+            modelOptions = cache.modelOptions
+            servedModels = cache.servedModels
+            selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
+            syncVersion++
+        }
+    }
+
+    fun launchOneTapFromHome(item: DetectedMobileAgent, safLauncher: (Intent) -> Unit) {
+        if (!gatewayReady) {
+            Toast.makeText(context, "本机网关尚未就绪，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            connectingAgentId = item.spec.id
+            val exposed = modelOptions.map { it.id }.filterNot { it.startsWith("group/") }
+            val res = MobileAgentAutoConnector.oneTapConnect(
+                context = context,
+                app = app,
+                agent = item,
+                gatewayUrl = status.gatewayUrl,
+                selectedModel = selectedModels[item.spec.id].orEmpty(),
+                exposedModels = exposed,
+            )
+            connectingAgentId = null
+            if (res.needsSafGrant) {
+                pendingSafAgent = item
+                Toast.makeText(context, res.safHint.ifBlank { res.detail }, Toast.LENGTH_LONG).show()
+                runCatching { safLauncher(MobileAgentAutoConnector.buildSafPickerIntent(item.spec.id)) }
+                    .onFailure { activeWireAgent = item }
+            } else {
+                syncVersion++
+                Toast.makeText(context, "${res.headline}：${res.detail}", Toast.LENGTH_LONG).show()
+                if (!res.ok) activeWireAgent = item
+            }
+        }
+    }
+
+    val homeSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val agent = pendingSafAgent
+        pendingSafAgent = null
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null && agent != null) {
+            MobileAgentAutoConnector.persistSafGrant(context, app, agent.spec.id, uri)
+            scope.launch {
+                connectingAgentId = agent.spec.id
+                val exposed = modelOptions.map { it.id }.filterNot { it.startsWith("group/") }
+                val res = MobileAgentAutoConnector.oneTapConnect(
+                    context = context,
+                    app = app,
+                    agent = agent,
+                    gatewayUrl = status.gatewayUrl,
+                    selectedModel = selectedModels[agent.spec.id].orEmpty(),
+                    exposedModels = exposed,
+                )
+                connectingAgentId = null
+                syncVersion++
+                Toast.makeText(context, "${res.headline}：${res.detail}", Toast.LENGTH_LONG).show()
+            }
+        } else if (agent != null) {
+            activeWireAgent = agent
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var keepAlive by remember { mutableStateOf(KeepAliveHelper.check(context)) }
+    var keepAliveDismissed by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                keepAlive = KeepAliveHelper.check(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(gatewayReady, refreshTick) {
+        if (refreshTick == 0 && cache.agentsLoaded && app.preloader.isFresh()) {
+            if (cache.detectedAgents.isNotEmpty()) detected = cache.detectedAgents
+            modelOptions = cache.modelOptions
+            servedModels = cache.servedModels
+            recentAgents = cache.recentAgents
+            return@LaunchedEffect
+        }
         val freshDetected = MobileAgentCatalog.detect(context)
         detected = freshDetected
         cache.detectedAgents = freshDetected
         if (!gatewayReady) return@LaunchedEffect
-        runCatching {
+        safeSuspendCatching {
             coroutineScope {
-                val groupsDef = async { runCatching { app.api.getGroups() }.getOrNull() }
-                val provDef = async { runCatching { app.api.getProviders() }.getOrNull() }
-                val traceDef = async { runCatching { app.api.getTrace(0) }.getOrNull() }
+                val groupsDef = async { safeSuspendCatching { app.api.getGroups() }.getOrNull() }
+                val provDef = async { safeSuspendCatching { app.api.getProviders() }.getOrNull() }
+                val traceDef = async { safeSuspendCatching { app.api.getTrace(0) }.getOrNull() }
                 val groupsResp = groupsDef.await()
                 val provResp = provDef.await()
                 val trace = traceDef.await()
 
-                val opts = mutableListOf<ModelPickOption>()
-                groupsResp?.groups?.filter { !it.disabled }?.forEach { g ->
-                    opts += ModelPickOption(
-                        id = g.ref.ifBlank { "group/${g.id}" },
-                        label = g.name,
-                        group = "路由组",
-                        note = g.routing,
-                    )
+                val snap = CatalogReconcileMath.buildCatalog(
+                    providers = provResp?.providers.orEmpty(),
+                    groups = groupsResp?.groups.orEmpty(),
+                    gatewayModelCount = provResp?.gateway?.models,
+                )
+                if (provResp != null) {
+                    app.catalogSync.applyProvidersSnapshot(provResp, groupsResp?.groups)
                 }
-                var count = 0
-                provResp?.providers?.filter { !it.off }?.forEach { p ->
-                    p.models.filter { it.on && !it.disabled }.forEach { m ->
-                        count++
-                        opts += ModelPickOption(
-                            id = "${p.id}/${m.id}",
-                            label = m.name.ifBlank { m.id },
-                            group = p.label,
-                            isFree = m.free || m.zero,
-                        )
-                    }
-                }
-                val finalCount = provResp?.gateway?.models?.takeIf { it > 0 } ?: count
                 val recent = trace?.routes?.mapNotNull { r ->
                     val hint = (r.callerKeyName + " " + r.agent + " " + r.clientName).lowercase()
                     MobileAgentCatalog.all.firstOrNull { spec -> hint.contains(spec.id) }?.id
                 }?.toSet().orEmpty()
 
-                servedModels = finalCount
-                modelOptions = opts
+                servedModels = snap.servedCount
+                modelOptions = snap.options
+                selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
                 recentAgents = recent
-                cache.servedModels = finalCount
-                cache.modelOptions = opts
+                cache.servedModels = snap.servedCount
+                cache.modelOptions = snap.options
                 cache.recentAgents = recent
                 cache.agentsLoaded = true
             }
@@ -289,15 +392,109 @@ fun AgentsScreen(
                 }
             }
 
+            if (!status.isRemote && !keepAlive.fullyProtected && !keepAliveDismissed) {
+                item(key = "keepalive-banner") {
+                    MagpieCard(
+                        modifier = Modifier.animateItem(),
+                        backgroundColor = c.amberSoft,
+                        cornerRadius = 18.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Outlined.BatteryAlert,
+                                    contentDescription = null,
+                                    tint = c.amber,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "后台保活未完全放行",
+                                    color = c.fg,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "稍后",
+                                    color = c.muted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { keepAliveDismissed = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = "切换到 dsh-go 等客户端时，若系统冻结 Magpie 后台会导致 127.0.0.1:3425 连接超时。请关闭电池优化、允许常驻通知并放行厂商自启动。",
+                                color = c.fg2,
+                                fontSize = 12.sp,
+                                lineHeight = 16.5.sp,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (!keepAlive.batteryOptimizedOut) {
+                                    Button(
+                                        onClick = { KeepAliveHelper.openBatteryExemption(context) },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text("关闭电池优化", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                                if (!keepAlive.notificationsEnabled) {
+                                    OutlinedButton(
+                                        onClick = { KeepAliveHelper.openNotificationSettings(context) },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text("允许常驻通知", fontSize = 12.sp)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { KeepAliveHelper.openOemAutoStartSettings(context) },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Text("自启动权限", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (activeHomeAgents.isNotEmpty()) {
                 item {
                     MagpieCard(cornerRadius = 22.dp) {
                         activeHomeAgents.forEachIndexed { idx, item ->
                             if (idx > 0) MagpieCardDivider(indentStart = 16.dp)
+                            val synced = remember(item.spec.id, syncVersion) {
+                                app.prefs.agentLastSyncedAt(item.spec.id) > 0L
+                            }
+                            val safBound = remember(item.spec.id, syncVersion) {
+                                MobileAgentAutoConnector.hasPersistedSafGrant(
+                                    context,
+                                    app.prefs.agentSafTreeUri(item.spec.id),
+                                )
+                            }
                             MinimalActiveAgentRow(
                                 item = item,
                                 isLive = item.spec.id in recentAgents,
+                                isSynced = synced,
+                                isSafBound = safBound,
+                                connecting = connectingAgentId == item.spec.id,
                                 selectedModel = selectedModels[item.spec.id].orEmpty(),
+                                onOneTapConnect = { launchOneTapFromHome(item) { homeSafLauncher.launch(it) } },
                                 onPickModel = { modelPickerTarget = item.spec },
                                 onDetail = { activeWireAgent = item },
                                 onToggleOff = { app.prefs.setAgentHomeActive(item.spec.id, false) },
@@ -451,14 +648,19 @@ fun AgentsScreen(
                 selectedModels = selectedModels.toMutableMap().apply { put(target.spec.id, picked) }
                 if (gatewayReady) {
                     scope.launch {
-                        runCatching {
-                            val (keyId, _) = app.api.ensureCallerKeyForAgent(target.spec.id, target.spec.name)
-                            if (keyId.isNotBlank()) app.api.setCallerKeyAlias(keyId, "default", picked)
+                        safeSuspendCatching {
+                            app.catalogSync.runMutation {
+                                val (keyId, _) = app.api.ensureCallerKeyForAgent(target.spec.id, target.spec.name)
+                                if (keyId.isNotBlank()) app.api.setCallerKeyAlias(keyId, "default", picked)
+                            }
                         }
                     }
                 }
             },
-            onDismiss = { activeWireAgent = null },
+            onDismiss = {
+                syncVersion++
+                activeWireAgent = null
+            },
         )
     }
 
@@ -473,10 +675,12 @@ fun AgentsScreen(
                 selectedModels = selectedModels.toMutableMap().apply { put(spec.id, picked) }
                 if (gatewayReady) {
                     scope.launch {
-                        runCatching {
-                            val (keyId, _) = app.api.ensureCallerKeyForAgent(spec.id, spec.name)
-                            if (keyId.isNotBlank()) {
-                                app.api.setCallerKeyAlias(keyId, "default", picked)
+                        safeSuspendCatching {
+                            app.catalogSync.runMutation {
+                                val (keyId, _) = app.api.ensureCallerKeyForAgent(spec.id, spec.name)
+                                if (keyId.isNotBlank()) {
+                                    app.api.setCallerKeyAlias(keyId, "default", picked)
+                                }
                             }
                         }.onSuccess {
                             Toast.makeText(context, "已绑定 $picked（alias: default）", Toast.LENGTH_SHORT).show()
@@ -497,7 +701,11 @@ fun AgentsScreen(
 private fun MinimalActiveAgentRow(
     item: DetectedMobileAgent,
     isLive: Boolean,
+    isSynced: Boolean,
+    isSafBound: Boolean,
+    connecting: Boolean,
     selectedModel: String,
+    onOneTapConnect: () -> Unit,
     onPickModel: () -> Unit,
     onDetail: () -> Unit,
     onToggleOff: () -> Unit,
@@ -505,6 +713,7 @@ private fun MinimalActiveAgentRow(
     val c = MagpieTheme.colors
     val spec = item.spec
     val accent = Color(spec.accentHex)
+    val autoMode = remember(spec.id) { MobileAgentAutoConnector.modeFor(spec.id) }
 
     Column(
         modifier = Modifier
@@ -517,14 +726,14 @@ private fun MinimalActiveAgentRow(
                 iconRes = spec.iconRes,
                 installedPackage = item.installedPackage,
                 accent = accent,
-                size = 40.dp,
+                size = 38.dp,
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = spec.name,
                     color = c.fg,
-                    fontSize = 15.5.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -534,33 +743,60 @@ private fun MinimalActiveAgentRow(
                     StatusDot(
                         kind = when {
                             isLive -> DotKind.LIVE
-                            item.isInstalled -> DotKind.OK
+                            isSynced || isSafBound || item.isInstalled -> DotKind.OK
                             else -> DotKind.IDLE
                         },
                         size = 6.dp,
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = when {
-                            isLive -> "已接入本机网关"
-                            item.isInstalled -> "已安装 · 点击一键接入模型"
-                            else -> "点击配置协议与模型接入"
+                            isLive -> "已连通本机网关"
+                            isSafBound -> "已授权直写 · ${autoMode.badge}"
+                            isSynced -> "已自动写入 · ${autoMode.badge}"
+                            item.isInstalled -> "已安装 · ${autoMode.badge}"
+                            else -> autoMode.badge
                         },
-                        color = c.muted,
-                        fontSize = 12.sp,
+                        color = if (isLive || isSynced || isSafBound) c.green else c.muted,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            TextButton(
-                onClick = onDetail,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            Surface(
+                shape = CircleShape,
+                color = if (isSynced || isSafBound) c.greenSoft else c.accentSoft,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(enabled = !connecting, onClick = onOneTapConnect),
             ) {
-                Text("接入", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (connecting) {
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.accent, modifier = Modifier.size(12.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Bolt,
+                            contentDescription = null,
+                            tint = if (isSynced || isSafBound) c.green else c.accent,
+                            modifier = Modifier.size(13.5.dp),
+                        )
+                    }
+                    Text(
+                        text = if (isSynced || isSafBound) "一键同步" else "一键接入",
+                        color = if (isSynced || isSafBound) c.green else c.accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
+
+            Spacer(Modifier.width(6.dp))
 
             Switch(
                 checked = true,
@@ -569,7 +805,7 @@ private fun MinimalActiveAgentRow(
             )
         }
 
-        Spacer(Modifier.height(11.dp))
+        Spacer(Modifier.height(10.dp))
 
         Row(
             modifier = Modifier
@@ -577,20 +813,20 @@ private fun MinimalActiveAgentRow(
                 .clip(RoundedCornerShape(12.dp))
                 .background(c.card2)
                 .clickable(onClick = onPickModel)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = Icons.Outlined.AutoAwesome,
                 contentDescription = null,
                 tint = if (selectedModel.isBlank()) c.muted else c.accent,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.5.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = selectedModel.ifBlank { "选择默认模型…" },
                 color = if (selectedModel.isBlank()) c.muted else c.fg,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontFamily = if (selectedModel.isNotBlank()) MagpieMono else null,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -600,7 +836,7 @@ private fun MinimalActiveAgentRow(
                 imageVector = Icons.Outlined.ExpandMore,
                 contentDescription = null,
                 tint = c.muted,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -736,9 +972,19 @@ private fun AgentWireSheet(
     var callerKey by remember(spec.id) { mutableStateOf(app.prefs.agentCallerKeySecret(spec.id)) }
     var keyLoading by remember { mutableStateOf(false) }
     var termuxSub by remember { mutableStateOf(TermuxSubAgent.CLAUDE) }
+    var kelivoAllProtocols by remember(spec.id) { mutableStateOf(true) }
     var generatedSnippets by remember { mutableStateOf<List<AgentConfigSnippet>?>(null) }
     var generating by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
+    var showManualAdvanced by remember(spec.id) { mutableStateOf(false) }
+
+    var autoConnecting by remember { mutableStateOf(false) }
+    var lastOutcome by remember(spec.id) { mutableStateOf<AutoConnectOutcome?>(null) }
+    var safBound by remember(spec.id) {
+        mutableStateOf(
+            MobileAgentAutoConnector.hasPersistedSafGrant(context, app.prefs.agentSafTreeUri(spec.id)),
+        )
+    }
 
     var probeResult by remember(spec.id) { mutableStateOf<GatewayProbeResult?>(null) }
     var probing by remember { mutableStateOf(false) }
@@ -748,6 +994,41 @@ private fun AgentWireSheet(
         probing = true
         probeResult = app.api.probeGatewayModels(status.gatewayUrl, keyToUse)
         probing = false
+    }
+
+    val effectiveKey = callerKey.ifBlank { "magpie" }
+    val effectiveModel = boundModel.ifBlank { probeResult?.models?.firstOrNull().orEmpty() }
+    val autoMode = remember(spec.id) { MobileAgentAutoConnector.modeFor(spec.id) }
+    val supportsSaf = remember(spec.id) { MobileAgentAutoConnector.supportsSafWrite(spec.id) }
+
+    suspend fun executeAutoConnect() {
+        autoConnecting = true
+        val res = MobileAgentAutoConnector.oneTapConnect(
+            context = context,
+            app = app,
+            agent = detected,
+            gatewayUrl = status.gatewayUrl,
+            protocol = protocol,
+            termuxSub = termuxSub,
+            selectedModel = effectiveModel,
+            exposedModels = probeResult?.models.orEmpty(),
+            kelivoAllProtocols = kelivoAllProtocols,
+        )
+        callerKey = app.prefs.agentCallerKeySecret(spec.id).ifBlank { callerKey }
+        safBound = MobileAgentAutoConnector.hasPersistedSafGrant(context, app.prefs.agentSafTreeUri(spec.id))
+        lastOutcome = res
+        autoConnecting = false
+    }
+
+    val sheetSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            MobileAgentAutoConnector.persistSafGrant(context, app, spec.id, uri)
+            safBound = true
+            scope.launch { executeAutoConnect() }
+        }
     }
 
     LaunchedEffect(spec.id, status.phase) {
@@ -769,8 +1050,6 @@ private fun AgentWireSheet(
         }
     }
 
-    val effectiveKey = callerKey.ifBlank { "magpie" }
-    val effectiveModel = boundModel.ifBlank { probeResult?.models?.firstOrNull().orEmpty() }
     val quickFields = remember(spec.id, status.gatewayUrl, effectiveKey, effectiveModel, protocol) {
         MobileAgentConfigBuilder.buildQuickFields(
             agentId = spec.id,
@@ -821,11 +1100,18 @@ private fun AgentWireSheet(
                     iconRes = spec.iconRes,
                     installedPackage = detected.installedPackage,
                     accent = Color(spec.accentHex),
-                    size = 44.dp,
+                    size = 42.dp,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(spec.name, color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(spec.name, color = c.fg, fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold)
+                        PillBadge(
+                            text = if (safBound) "已授权直写" else autoMode.badge,
+                            bg = if (safBound) c.greenSoft else c.accentSoft,
+                            fg = if (safBound) c.green else c.accent,
+                        )
+                    }
                     Text(spec.subtitleZh, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (spec.supportsQr) {
@@ -889,7 +1175,6 @@ private fun AgentWireSheet(
                         }
                     }
 
-                    // Tappable real exposed model IDs directly from GET /v1/models
                     val liveModels = probeResult?.models.orEmpty()
                     if (liveModels.isNotEmpty()) {
                         FlowRow(
@@ -907,7 +1192,7 @@ private fun AgentWireSheet(
                                         .clip(CircleShape)
                                         .clickable {
                                             onBindModel(modelId)
-                                            copyToClipboard(context, "Model ID", modelId, "已绑定并复制模型 ID：$modelId")
+                                            copyToClipboard(context, "Model ID", modelId, "已绑定模型：$modelId")
                                         },
                                 )
                             }
@@ -916,162 +1201,8 @@ private fun AgentWireSheet(
                 }
             }
 
-            // Primary one-tap actions: RikkaHub Gallery QR Import / Deep Links / Launch App
-            if (spec.id == "rikkahub") {
-                val rikkaPayload = remember(status.gatewayUrl, effectiveKey, protocol) {
-                    MobileAgentConfigBuilder.buildRikkaHubSharePayload(status.gatewayUrl, effectiveKey, protocol)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            val ok = saveQrCodeToGallery(context, rikkaPayload, "magpie_rikkahub_${protocol.id}")
-                            Toast.makeText(
-                                context,
-                                if (ok) "导入码已存至相册：打开 RikkaHub → 服务商 → 导入 → 从相册选择" else "保存失败，请点击右侧二维码截屏或复制",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("存导入码到相册（单机导入）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                    }
-                    OutlinedButton(
-                        onClick = { showQr = true },
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            deepLinks.forEach { dl ->
-                Button(
-                    onClick = {
-                        if (!MobileAgentCatalog.openDeepLink(context, dl.uri)) {
-                            Toast.makeText(context, "未检测到可响应 ${spec.name} 链接的应用，请先安装或手动复制下方参数", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(dl.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            if (detected.isInstalled && !detected.installedPackage.isNullOrBlank()) {
-                OutlinedButton(
-                    onClick = {
-                        if (!MobileAgentCatalog.launchApp(context, detected.installedPackage)) {
-                            Toast.makeText(context, "无法启动 ${spec.name}", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("启动 ${spec.name}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            // Protocol switcher (when agent supports multiple LLM wire protocols)
-            if (supportedProtos.size > 1 && spec.id != "termux") {
-                SegmentedControl(
-                    options = supportedProtos.map { it to it.label },
-                    selected = protocol,
-                    onSelect = { protocol = it },
-                    compact = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            // Exact per-field 1-tap copy table (so users can paste field by field into the target app)
-            if (spec.id != "termux") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = c.card2,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column {
-                        quickFields.forEachIndexed { idx, field ->
-                            if (idx > 0) MagpieCardDivider(indentStart = 14.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        copyToClipboard(context, field.label, field.value, "已复制 ${field.label}")
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(field.label, color = c.muted, fontSize = 11.sp)
-                                    Text(
-                                        text = if (field.label.contains("Key") && keyLoading) "正在自动签发…" else field.value,
-                                        color = c.fg,
-                                        fontSize = 12.5.sp,
-                                        fontFamily = MagpieMono,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (field.hint.isNotBlank()) {
-                                        Text(field.hint, color = c.muted, fontSize = 10.5.sp, lineHeight = 14.sp)
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { copyToClipboard(context, field.label, field.value, "已复制 ${field.label}") },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Dedicated caller key row for Termux
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = c.card2,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.Key, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("专属网关密钥 (mobile-${spec.id})", color = c.muted, fontSize = 11.5.sp)
-                            Text(
-                                text = when {
-                                    keyLoading -> "正在自动签发…"
-                                    callerKey.isNotBlank() -> callerKey
-                                    else -> "magpie（网关就绪后自动签发）"
-                                },
-                                color = c.fg,
-                                fontSize = 12.5.sp,
-                                fontFamily = MagpieMono,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(
-                            onClick = { copyToClipboard(context, "API Key", effectiveKey, "已复制密钥") },
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-
+            // Termux sub-agent chips right before 1-tap connect so user picks which CLI to write
+            if (spec.id == "termux") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(TermuxSubAgent.entries) { sub ->
                         FilterChip(
@@ -1079,6 +1210,7 @@ private fun AgentWireSheet(
                             onClick = {
                                 termuxSub = sub
                                 generatedSnippets = null
+                                lastOutcome = null
                             },
                             label = { Text(sub.label, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -1088,129 +1220,449 @@ private fun AgentWireSheet(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            generating = true
-                            scope.launch {
-                                runCatching {
-                                    app.api.generateAgentConfig(
-                                        agent = termuxSub.id,
-                                        gatewayUrl = status.gatewayUrl,
-                                        callerKey = effectiveKey,
-                                        model = effectiveModel,
-                                    )
-                                }.onSuccess { resp ->
-                                    if (resp.files.isNotEmpty()) {
-                                        generatedSnippets = resp.files.map { f ->
-                                            AgentConfigSnippet(
-                                                title = f.path,
-                                                content = f.content,
-                                                note = resp.notes.joinToString(" "),
-                                            )
-                                        }
-                                        Toast.makeText(context, "已生成 ${resp.files.size} 个配置文件", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "网关未返回文件，已保留预设脚本", Toast.LENGTH_SHORT).show()
-                                    }
-                                }.onFailure {
-                                    Toast.makeText(context, "暂不支持自动生成：${it.message}", Toast.LENGTH_SHORT).show()
-                                }
-                                generating = false
-                            }
-                        },
-                        enabled = !generating && status.phase == DaemonPhase.RUNNING,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        if (generating) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                        } else {
-                            Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
-                        Spacer(Modifier.width(5.dp))
-                        Text("网关生成", fontSize = 12.5.sp)
+            } else if (supportedProtos.size > 1) {
+                SegmentedControl(
+                    options = supportedProtos.map { it to it.label },
+                    selected = protocol,
+                    onSelect = { protocol = it },
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // ---- One-Tap Automated Connect Hero Card (desktop Magpie-style zero-typing wiring) ----
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = c.card2,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "一键全自动接入",
+                            color = c.fg,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = autoMode.badge,
+                            color = c.muted,
+                            fontSize = 11.5.sp,
+                        )
                     }
+
+                    Text(
+                        text = when (spec.id) {
+                            "chatbox" -> "无需手填：通过 chatbox://provider/import 直接把网关地址、专属密钥与模型写入 Chatbox。"
+                            "dsh-go" -> if (safBound) "已授权 dsh-go 文件通道：点击直接合并写入 cordis.patch.yml，不覆盖你的其他插件。"
+                                else "支持通过 dsh-go 原生文件通道（SAF）授权一次后自动合并写入 cordis.patch.yml，也可直达模型渠道页。"
+                            "botdrop" -> if (safBound) "已授权 BotDrop 目录：点击直接合并写入 ~/.openclaw/openclaw.json（models.mode=merge）。"
+                                else "优先通过 app.botdrop.RUN_COMMAND 自动写入 ~/.openclaw/openclaw.json，也支持 SAF 目录直写。"
+                            "termux" -> if (safBound) "已授权 Termux 目录：点击调用 Magpie 生成 ${termuxSub.label} 配置并直接落盘。"
+                                else "调用 Magpie 原生配置生成，通过 com.termux.RUN_COMMAND 或 SAF 目录一键写入 ${termuxSub.label}。"
+                            "rikkahub" -> "一键签发专属密钥、生成 ai-provider:v1 导入串入剪贴板、保存二维码至相册并自动打开 RikkaHub。"
+                            "kelivo" -> "一键生成 Kelivo 原生 ai-provider:v1 多协议导入串（一次导入 OpenAI + Claude + Gemini）并打开 Kelivo。"
+                            "cherrystudio" -> "一键签发专属密钥入剪贴板并拉起 Cherry Studio，粘贴后自动拉取全部模型。"
+                            else -> "一键签发专属密钥并复制全协议环境变量。"
+                        },
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+
+                    if (spec.id == "kelivo") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "一次导入 OpenAI + Claude + Gemini 三协议",
+                                color = c.fg2,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = kelivoAllProtocols,
+                                onCheckedChange = { kelivoAllProtocols = it },
+                                colors = magpieSwitchColors(),
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
-                            val cmd = allSnippets.firstOrNull()?.content.orEmpty()
-                            if (MobileAgentCatalog.runInTermux(context, cmd)) {
-                                Toast.makeText(context, "已发送到 Termux 执行", Toast.LENGTH_SHORT).show()
-                            } else {
-                                copyToClipboard(context, "Termux Command", cmd, "未检测到 Termux 授权，已复制命令")
+                            scope.launch {
+                                executeAutoConnect()
+                                if (lastOutcome?.needsSafGrant == true) {
+                                    Toast.makeText(
+                                        context,
+                                        lastOutcome?.safHint.orEmpty().ifBlank { "请在下一步选择目标应用主目录" },
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                    runCatching {
+                                        sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id))
+                                    }
+                                }
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        enabled = !autoConnecting && status.phase == DaemonPhase.RUNNING,
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
                     ) {
-                        Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Termux 执行", fontSize = 12.5.sp)
+                        if (autoConnecting) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
+                        } else {
+                            Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                autoConnecting -> "正在自动写入…"
+                                spec.id == "termux" -> "一键自动写入 ${termuxSub.label}"
+                                safBound -> "一键静默更新 ${spec.name} 配置"
+                                else -> autoMode.ctaLabel
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    // Secondary actions row (SAF re-bind / Deep links / Launch app)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (supportsSaf) {
+                            OutlinedButton(
+                                onClick = {
+                                    Toast.makeText(context, MobileAgentAutoConnector.safHintFor(spec.id), Toast.LENGTH_LONG).show()
+                                    runCatching {
+                                        sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id))
+                                    }.onFailure {
+                                        Toast.makeText(context, "无法打开系统文件选择器：${it.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (safBound) "更换授权目录" else "授权目录直写", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+
+                        val primaryDeepLink = deepLinks.firstOrNull()?.takeIf { spec.id != "chatbox" }
+                        if (primaryDeepLink != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!MobileAgentCatalog.openDeepLink(context, primaryDeepLink.uri)) {
+                                        Toast.makeText(context, "未检测到 ${spec.name} 客户端", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (spec.id == "dsh-go") "直达模型渠道" else "打开应用",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else if (spec.id == "rikkahub" || spec.id == "kelivo") {
+                            OutlinedButton(
+                                onClick = { showQr = true },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("查看导入二维码", fontSize = 12.sp, maxLines = 1)
+                            }
+                        } else if (detected.isInstalled && !detected.installedPackage.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { MobileAgentCatalog.launchApp(context, detected.installedPackage) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("启动 ${spec.name}", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    lastOutcome?.let { res ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (res.ok) c.greenSoft else c.redSoft,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = res.headline,
+                                    color = if (res.ok) c.green else c.red,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = res.detail,
+                                    color = c.fg2,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Full config snippets & scripts
-            allSnippets.forEach { snippet ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = c.card2,
-                    modifier = Modifier.fillMaxWidth(),
+            // Collapsible manual fields & raw snippets (hidden by default so 1-tap flow stays clean!)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = c.card2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { showManualAdvanced = !showManualAdvanced },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = snippet.title,
-                                color = c.fg,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    Icon(Icons.Outlined.Code, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (showManualAdvanced) "收起手动参数与配置文件" else "展开手动参数与配置文件（备用）",
+                        color = c.fg2,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (showManualAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = c.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (showManualAdvanced) {
+                // Exact per-field 1-tap copy table
+                if (spec.id != "termux") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = c.card2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            quickFields.forEachIndexed { idx, field ->
+                                if (idx > 0) MagpieCardDivider(indentStart = 14.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            copyToClipboard(context, field.label, field.value, "已复制 ${field.label}")
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(field.label, color = c.muted, fontSize = 11.sp)
+                                        Text(
+                                            text = if (field.label.contains("Key") && keyLoading) "正在自动签发…" else field.value,
+                                            color = c.fg,
+                                            fontSize = 12.sp,
+                                            fontFamily = MagpieMono,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (field.hint.isNotBlank()) {
+                                            Text(field.hint, color = c.muted, fontSize = 10.5.sp, lineHeight = 14.sp)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { copyToClipboard(context, field.label, field.value, "已复制 ${field.label}") },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = c.card2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Key, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("专属网关密钥 (mobile-${spec.id})", color = c.muted, fontSize = 11.sp)
+                                Text(
+                                    text = when {
+                                        keyLoading -> "正在自动签发…"
+                                        callerKey.isNotBlank() -> callerKey
+                                        else -> "magpie（网关就绪后自动签发）"
+                                    },
+                                    color = c.fg,
+                                    fontSize = 12.sp,
+                                    fontFamily = MagpieMono,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             IconButton(
-                                onClick = { copyToClipboard(context, snippet.title, snippet.content) },
+                                onClick = { copyToClipboard(context, "API Key", effectiveKey, "已复制密钥") },
                                 modifier = Modifier.size(30.dp),
                             ) {
                                 Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
                             }
-                            IconButton(
-                                onClick = {
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, snippet.content)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    runCatching { context.startActivity(Intent.createChooser(send, snippet.title)) }
-                                },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Outlined.Share, contentDescription = "分享", tint = c.fg2, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(c.bg)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(12.dp),
-                        ) {
-                            Text(
-                                text = snippet.content,
-                                color = c.fg,
-                                fontSize = 11.5.sp,
-                                fontFamily = MagpieMono,
-                                lineHeight = 17.sp,
-                            )
-                        }
-                        if (snippet.note.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(snippet.note, color = c.muted, fontSize = 11.5.sp, lineHeight = 16.sp)
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                generating = true
+                                scope.launch {
+                                    runCatching {
+                                        app.api.generateAgentConfig(
+                                            agent = termuxSub.id,
+                                            gatewayUrl = status.gatewayUrl,
+                                            callerKey = effectiveKey,
+                                            model = effectiveModel,
+                                        )
+                                    }.onSuccess { resp ->
+                                        if (resp.files.isNotEmpty()) {
+                                            generatedSnippets = resp.files.map { f ->
+                                                AgentConfigSnippet(
+                                                    title = f.path,
+                                                    content = f.content,
+                                                    note = resp.notes.joinToString(" "),
+                                                )
+                                            }
+                                            Toast.makeText(context, "已生成 ${resp.files.size} 个配置文件", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }.onFailure {
+                                        Toast.makeText(context, "暂不支持自动生成：${it.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    generating = false
+                                }
+                            },
+                            enabled = !generating && status.phase == DaemonPhase.RUNNING,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (generating) CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            else Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("预览网关生成文件", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                // Full config snippets & scripts
+                allSnippets.forEach { snippet ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = c.card2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = snippet.title,
+                                    color = c.fg,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { copyToClipboard(context, snippet.title, snippet.content) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, snippet.content)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(Intent.createChooser(send, snippet.title)) }
+                                    },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = "分享", tint = c.fg2, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.bg)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    text = snippet.content,
+                                    color = c.fg,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = MagpieMono,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                            if (snippet.note.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(snippet.note, color = c.muted, fontSize = 11.5.sp, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (spec.id == "rikkahub") {
+                val rikkaPayload = remember(status.gatewayUrl, effectiveKey, protocol) {
+                    MobileAgentConfigBuilder.buildRikkaHubSharePayload(status.gatewayUrl, effectiveKey, protocol)
+                }
+                TextButton(
+                    onClick = {
+                        val ok = saveQrCodeToGallery(context, rikkaPayload, "magpie_rikkahub_${protocol.id}")
+                        Toast.makeText(
+                            context,
+                            if (ok) "已保存导入二维码到相册 Pictures/Magpie" else "保存失败，请点击右上角二维码",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("仅存 RikkaHub 导入码到相册", fontSize = 12.sp)
                 }
             }
 

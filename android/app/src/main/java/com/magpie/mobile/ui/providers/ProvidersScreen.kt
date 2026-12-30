@@ -4,7 +4,6 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,23 +23,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -50,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,12 +64,14 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.data.PresetItem
 import com.magpie.mobile.data.ProviderItem
 import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
+import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieLogoTile
@@ -87,7 +83,6 @@ import com.magpie.mobile.ui.components.SectionHeaderText
 import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.StatusDot
 import com.magpie.mobile.ui.components.magpieSwitchColors
-import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -116,6 +111,8 @@ private val BUILTIN_SUBS = listOf(
 fun ProvidersScreen(
     app: MagpieApplication,
     status: DaemonStatus,
+    refreshSignal: Int = 0,
+    onOpenProvider: (String) -> Unit,
     onNavigateToPlugins: () -> Unit,
     onNavigateToRouting: () -> Unit,
 ) {
@@ -136,40 +133,71 @@ fun ProvidersScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
 
     var showAddSheet by remember { mutableStateOf(false) }
-    var activeDetail by remember { mutableStateOf<ProviderItem?>(null) }
     var signInTarget by remember { mutableStateOf<SignInTarget?>(null) }
     var busyProviderId by remember { mutableStateOf<String?>(null) }
-    var deleteTarget by remember { mutableStateOf<ProviderItem?>(null) }
-    var testBadges by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
-    var balanceBadges by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            providers = cache.providers
+            if (cache.presets.isNotEmpty()) presets = cache.presets
+            pluginSubs = cache.pluginSubs
+            groupCount = cache.groupCount
+            if (cache.providersLoaded) hasLoaded = true
+        }
+    }
+
+    LaunchedEffect(catalogVersion) {
+        if (catalogVersion > 0L) {
+            providers = cache.providers
+            if (cache.presets.isNotEmpty()) presets = cache.presets
+            pluginSubs = cache.pluginSubs
+            groupCount = cache.groupCount
+            if (cache.providersLoaded) hasLoaded = true
+        }
+    }
+
+    LaunchedEffect(refreshSignal) {
+        if (refreshSignal > 0) {
+            providers = cache.providers
+            presets = cache.presets
+            pluginSubs = cache.pluginSubs
+            groupCount = cache.groupCount
+            refreshTick++
+        }
+    }
 
     LaunchedEffect(gatewayReady, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
+        if (refreshTick == 0 && hasLoaded && app.preloader.isFresh()) return@LaunchedEffect
         loading = true
         errorMsg = null
-        runCatching { app.api.getProviders() }
-            .onSuccess { resp ->
-                providers = resp.providers
-                presets = resp.presets
-                pluginSubs = resp.plugins
-                hasLoaded = true
-                cache.providers = resp.providers
-                cache.presets = resp.presets
-                cache.pluginSubs = resp.plugins
-                cache.providersLoaded = true
+        try {
+            val groupsResp = safeSuspendCatching { app.api.getGroups() }.getOrNull()
+            if (groupsResp != null) {
+                groupCount = groupsResp.groups.size
+                cache.groupCount = groupsResp.groups.size
+                cache.routingGroups = groupsResp.groups
+                cache.groupModelRefs = groupsResp.models
             }
-            .onFailure {
-                errorMsg = it.message ?: "读取供应商失败"
-                hasLoaded = true
-            }
-        runCatching { app.api.getGroups() }
-            .onSuccess {
-                groupCount = it.groups.size
-                cache.groupCount = it.groups.size
-            }
-        loading = false
+            safeSuspendCatching { app.api.getProviders() }
+                .onSuccess { resp ->
+                    app.catalogSync.applyProvidersSnapshot(resp, groupsResp?.groups)
+                    providers = resp.providers
+                    presets = resp.presets
+                    pluginSubs = resp.plugins
+                    hasLoaded = true
+                }
+                .onFailure {
+                    errorMsg = it.message ?: "读取供应商失败"
+                    hasLoaded = true
+                }
+        } finally {
+            loading = false
+        }
     }
 
     val filtered = remember(providers, filter, query) {
@@ -196,7 +224,7 @@ fun ProvidersScreen(
             title = "供应商",
             actions = {
                 IconButton(onClick = { refreshTick++ }, modifier = Modifier.size(38.dp)) {
-                    if (loading) CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
+                    if (loading) ExpressiveLoadingIndicator(color = c.accent, size = 20.dp)
                     else Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(20.dp))
                 }
                 IconButton(onClick = { showAddSheet = true }, modifier = Modifier.size(38.dp)) {
@@ -283,22 +311,21 @@ fun ProvidersScreen(
                             if (idx > 0) MagpieCardDivider(indentStart = 64.dp)
                             CleanProviderRow(
                                 p = p,
-                                testBadge = testBadges[p.id],
-                                balanceText = balanceBadges[p.id].orEmpty(),
                                 busy = busyProviderId == p.id,
                                 onToggle = { on ->
                                     scope.launch {
                                         busyProviderId = p.id
-                                        runCatching { app.api.toggleProvider(p.id, on) }
+                                        safeSuspendCatching {
+                                            app.catalogSync.runProviderMutation { app.api.toggleProvider(p.id, on) }
+                                        }
                                             .onSuccess {
                                                 providers = it.providers
-                                                cache.providers = it.providers
                                             }
                                             .onFailure { Toast.makeText(context, "操作失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                                         busyProviderId = null
                                     }
                                 },
-                                onClick = { activeDetail = p },
+                                onClick = { onOpenProvider(p.id) },
                             )
                         }
                     }
@@ -344,65 +371,6 @@ fun ProvidersScreen(
         }
     }
 
-    // Provider Detail & Actions Bottom Sheet (keeps main list super clean!)
-    activeDetail?.let { p ->
-        val latest = providers.firstOrNull { it.id == p.id } ?: p
-        ProviderDetailSheet(
-            p = latest,
-            testBadge = testBadges[latest.id],
-            balanceText = balanceBadges[latest.id].orEmpty(),
-            busy = busyProviderId == latest.id,
-            onTest = {
-                scope.launch {
-                    busyProviderId = latest.id
-                    runCatching { app.api.testProvider(latest.id) }
-                        .onSuccess { r ->
-                            val first = r.results.firstOrNull()
-                            val ok = first?.ok == true
-                            val text = if (ok) "${first?.ms ?: 0}ms" else (first?.error?.take(40) ?: "失败")
-                            testBadges = testBadges + (latest.id to (ok to text))
-                        }
-                        .onFailure {
-                            testBadges = testBadges + (latest.id to (false to (it.message?.take(40) ?: "失败")))
-                        }
-                    busyProviderId = null
-                }
-            },
-            onRefreshModels = {
-                scope.launch {
-                    busyProviderId = latest.id
-                    runCatching { app.api.refreshProviderModels(latest.id) }
-                        .onSuccess { r ->
-                            Toast.makeText(context, "已同步 ${r.count} 个模型", Toast.LENGTH_SHORT).show()
-                            refreshTick++
-                        }
-                        .onFailure { Toast.makeText(context, "刷新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                    busyProviderId = null
-                }
-            },
-            onBalance = {
-                scope.launch {
-                    busyProviderId = latest.id
-                    runCatching { app.api.checkProviderBalance(latest.id) }
-                        .onSuccess { r ->
-                            if (r.ok && r.amount.isNotBlank()) {
-                                balanceBadges = balanceBadges + (latest.id to r.amount)
-                            } else {
-                                Toast.makeText(context, r.error.ifBlank { "无余额信息" }, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .onFailure { Toast.makeText(context, "查询失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                    busyProviderId = null
-                }
-            },
-            onDelete = {
-                activeDetail = null
-                deleteTarget = latest
-            },
-            onDismiss = { activeDetail = null },
-        )
-    }
-
     if (showAddSheet) {
         AddProviderSheet(
             app = app,
@@ -417,14 +385,11 @@ fun ProvidersScreen(
                 onNavigateToPlugins()
             },
             onProviderSaved = { resp ->
+                app.catalogSync.applyProvidersSnapshot(resp)
                 providers = resp.providers
                 presets = resp.presets
                 pluginSubs = resp.plugins
                 hasLoaded = true
-                cache.providers = resp.providers
-                cache.presets = resp.presets
-                cache.pluginSubs = resp.plugins
-                cache.providersLoaded = true
                 showAddSheet = false
             },
             onDismiss = { showAddSheet = false },
@@ -442,42 +407,11 @@ fun ProvidersScreen(
             onDismiss = { signInTarget = null },
         )
     }
-
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            containerColor = c.card,
-            title = { Text("删除供应商", color = c.fg) },
-            text = { Text("确定要删除「${target.label}」吗？相关配置将从网关移除。", color = c.fg2, fontSize = 13.5.sp) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteTarget = null
-                    scope.launch {
-                        runCatching { app.api.deleteProvider(target.id) }
-                            .onSuccess {
-                                providers = it.providers
-                                cache.providers = it.providers
-                            }
-                            .onFailure { Toast.makeText(context, "删除失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                    }
-                }) {
-                    Text("删除", color = c.red, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text("取消", color = c.muted)
-                }
-            },
-        )
-    }
 }
 
 @Composable
 private fun CleanProviderRow(
     p: ProviderItem,
-    testBadge: Pair<Boolean, String>?,
-    balanceText: String,
     busy: Boolean,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
@@ -489,7 +423,7 @@ private fun CleanProviderRow(
         p.ready -> DotKind.OK
         else -> DotKind.WARN
     }
-    val modelCount = if (p.exposed > 0) p.exposed else p.models.count { it.on }
+    val modelCount = if (p.exposed > 0 || p.noModels) p.exposed else p.models.count { it.on && !it.disabled }
 
     Row(
         modifier = Modifier
@@ -521,152 +455,29 @@ private fun CleanProviderRow(
                     append(p.host.ifBlank { p.preset.ifBlank { p.id } })
                 }
                 append(" · ").append(modelCount).append(" 模型")
-                if (balanceText.isNotBlank()) append(" · ").append(balanceText)
-                testBadge?.let { (_, label) -> append(" · ").append(label) }
+                if (p.listOff) append(" · 手动列表")
             }
             Text(
                 text = subtitle,
-                color = if (testBadge?.first == false || p.listError.isNotBlank()) c.red else c.muted,
+                color = if (p.listError.isNotBlank()) c.red else c.muted,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = "模型设置",
+            tint = c.faint,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(4.dp))
         Switch(
             checked = !p.off,
             onCheckedChange = onToggle,
             enabled = !busy,
             colors = magpieSwitchColors(),
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProviderDetailSheet(
-    p: ProviderItem,
-    testBadge: Pair<Boolean, String>?,
-    balanceText: String,
-    busy: Boolean,
-    onTest: () -> Unit,
-    onRefreshModels: () -> Unit,
-    onBalance: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val c = MagpieTheme.colors
-    val modelCount = if (p.exposed > 0) p.exposed else p.models.count { it.on }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MagpieLogoTile(icon = p.icon, size = 52.dp, monogram = p.label.take(2))
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(p.label, color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = p.account?.user?.ifBlank { p.host } ?: p.host.ifBlank { p.id },
-                        color = c.muted,
-                        fontSize = 12.sp,
-                        fontFamily = MagpieMono,
-                    )
-                }
-                if (busy) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillBadge(if (p.isSubscription) "订阅账号" else "API Key")
-                PillBadge("模型 $modelCount")
-                if (p.key.set && p.key.masked.isNotBlank()) PillBadge(p.key.masked, mono = true)
-                if (balanceText.isNotBlank()) PillBadge(balanceText, bg = c.greenSoft, fg = c.green, mono = true)
-            }
-
-            testBadge?.let { (ok, label) ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (ok) c.greenSoft else c.redSoft)
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = if (ok) "连通测试成功 · $label" else "测试失败：$label",
-                        color = if (ok) c.green else c.red,
-                        fontSize = 12.5.sp,
-                        fontFamily = MagpieMono,
-                    )
-                }
-            }
-
-            if (p.listError.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.redSoft)
-                        .padding(12.dp),
-                ) {
-                    Text(p.listError, color = c.red, fontSize = 12.sp)
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("测速", fontSize = 12.5.sp)
-                }
-                OutlinedButton(
-                    onClick = onRefreshModels,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("刷新模型", fontSize = 12.5.sp)
-                }
-                OutlinedButton(
-                    onClick = onBalance,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("查余额", fontSize = 12.5.sp)
-                }
-            }
-
-            TextButton(
-                onClick = onDelete,
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.red, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("删除此供应商", color = c.red, fontSize = 13.5.sp)
-            }
-        }
     }
 }
 
@@ -879,7 +690,7 @@ private fun AddProviderSheet(
             onDismiss = { selectedPreset = null },
             onSave = { payload ->
                 scope.launch {
-                    runCatching { app.api.saveProvider(payload) }
+                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
                         .onSuccess {
                             selectedPreset = null
                             Toast.makeText(context, "已添加 ${preset.name}", Toast.LENGTH_SHORT).show()
@@ -902,7 +713,7 @@ private fun AddProviderSheet(
             onDismiss = { showCustomDialog = false },
             onSave = { payload ->
                 scope.launch {
-                    runCatching { app.api.saveProvider(payload) }
+                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
                         .onSuccess {
                             showCustomDialog = false
                             Toast.makeText(context, "已添加自定义供应商", Toast.LENGTH_SHORT).show()

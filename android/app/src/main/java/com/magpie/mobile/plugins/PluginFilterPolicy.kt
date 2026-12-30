@@ -8,11 +8,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class MobilePluginTier {
-    /** Reverse-proxy subscription provider plugins usable by mobile agents over /v1. */
+    /** Reverse-proxy subscription & multi-account provider plugins usable over /v1. */
     PROVIDER_PROXY,
-    /** Pure-Go gateway middleware plugins (work in both Full and Lite flavors). */
+    /** Account management, quota, warmup, billing & mobile-usable Magpie page/panel plugins. */
+    ACCOUNT_AND_PAGE,
+    /** Pure-Go / gateway middleware, privacy filters, request hooks and MCP tools. */
     MIDDLEWARE,
-    /** Desktop-only CLI plugins, desktop Agent plugins, or desktop web-page plugins. */
+    /** Desktop-only CLI plugins, desktop Agent plugins, or desktop-only window pages. */
     DESKTOP_OR_AGENT,
 }
 
@@ -20,39 +22,70 @@ object PluginFilterPolicy {
     private val desktopOnlyTokens = listOf(
         "grok-auth",
         "agy-cli",
+        "inferyard",
         "claude-code-hook",
         "cursor-rules",
+        "page-agent-office",
+        "page-agent-console",
+        "page-chat",
+        "agent-",
+    )
+
+    private val accountManagementTokens = listOf(
+        "sub2api",
+        "window-warmup",
+        "warmup",
+        "model-quota",
+        "usage-tree",
+        "account-map",
+        "usage-board",
+        "model-pricing",
+        "free-tokens",
+        "page-fleet",
+        "billing",
+        "quota",
+        "checkin",
+        "account-auth",
     )
 
     fun isDesktopBuiltin(id: String): Boolean = id.trim().lowercase() == "skydive"
 
+    fun isAccountManagementPlugin(pkg: String, kind: String = ""): Boolean {
+        val normPkg = pkg.trim().lowercase()
+        val normKind = kind.trim().lowercase()
+        if (desktopOnlyTokens.any { normPkg.contains(it) } || normKind == "agent") return false
+        return accountManagementTokens.any { normPkg.contains(it) } ||
+            normPkg.endsWith("page-usage") ||
+            normPkg.contains("page-usage@")
+    }
+
     fun classifyListing(item: PluginListingItem): MobilePluginTier {
         val kind = item.kind.trim().lowercase()
         val pkg = item.`package`.trim().lowercase()
+        if (kind == "agent" || desktopOnlyTokens.any { pkg.contains(it) }) {
+            return MobilePluginTier.DESKTOP_OR_AGENT
+        }
+        if (kind == "page" || kind == "panel") {
+            return MobilePluginTier.ACCOUNT_AND_PAGE
+        }
         // middleware, request hooks, privacy filters and MCP tools all run inside magpie
-        // itself, so they serve mobile agents too; listed together on the 中间件 tab
+        // itself, so they serve mobile agents too
         if (kind == "middleware" || kind == "hooks" || kind == "privacy" || kind == "tools" || pkg.contains("middleware-")) {
             return MobilePluginTier.MIDDLEWARE
-        }
-        if (kind == "agent" || kind == "page" || kind == "panel") {
-            return MobilePluginTier.DESKTOP_OR_AGENT
-        }
-        if (desktopOnlyTokens.any { pkg.contains(it) }) {
-            return MobilePluginTier.DESKTOP_OR_AGENT
         }
         return MobilePluginTier.PROVIDER_PROXY
     }
 
     fun classifyInstalled(item: PluginEntryItem): MobilePluginTier {
         val pkg = item.`package`.ifBlank { item.spec }.trim().lowercase()
+        if (item.isAgent || desktopOnlyTokens.any { pkg.contains(it) }) {
+            return MobilePluginTier.DESKTOP_OR_AGENT
+        }
         if (item.isMiddleware || item.middlewareOnly || item.isGateway || item.isPrivacy || item.tools.isNotEmpty() || pkg.contains("middleware-")) {
             return MobilePluginTier.MIDDLEWARE
         }
-        if (item.isAgent || (item.isPage && item.providers.isEmpty())) {
-            return MobilePluginTier.DESKTOP_OR_AGENT
-        }
-        if (desktopOnlyTokens.any { pkg.contains(it) }) {
-            return MobilePluginTier.DESKTOP_OR_AGENT
+        if (item.isPage && item.providers.isEmpty()) {
+            return MobilePluginTier.ACCOUNT_AND_PAGE
         }
         return MobilePluginTier.PROVIDER_PROXY
     }

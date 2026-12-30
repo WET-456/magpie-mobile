@@ -4,6 +4,8 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import com.magpie.mobile.core.AppPreloader
+import com.magpie.mobile.core.CatalogSyncCoordinator
 import com.magpie.mobile.core.MagpieDaemonManager
 import com.magpie.mobile.core.MagpiePreferences
 import com.magpie.mobile.data.MagpieApiClient
@@ -16,13 +18,20 @@ class MagpieApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var api: MagpieApiClient
         private set
+    lateinit var catalogSync: CatalogSyncCoordinator
+        private set
+    lateinit var preloader: AppPreloader
+        private set
     val uiCache: MagpieUiCache = MagpieUiCache()
+    var hasPlayedEntranceAnim: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
         prefs = MagpiePreferences(this)
         daemon = MagpieDaemonManager(this, prefs)
         api = MagpieApiClient(prefs, daemon)
+        catalogSync = CatalogSyncCoordinator(this)
+        preloader = AppPreloader(this).apply { start() }
     }
 
     /**

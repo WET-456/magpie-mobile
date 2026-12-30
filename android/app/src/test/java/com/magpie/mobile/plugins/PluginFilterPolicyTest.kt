@@ -11,29 +11,43 @@ import java.time.Instant
 class PluginFilterPolicyTest {
 
     @Test
-    fun hidesAgentPageAndDesktopCliPluginsByDefault() {
+    fun showsMobileAccountAndPagePluginsWhileHidingDesktopAndAgentPlugins() {
         val listings = listOf(
             PluginListingItem(`package` = "@magpie-community/opencode-kiro-auth", name = "Kiro", kind = ""),
             PluginListingItem(`package` = "@magpie-community/opencode-qoder-auth", name = "Qoder", kind = ""),
+            PluginListingItem(`package` = "@magpie-community/opencode-sub2api-account-auth", name = "Sub2API Account", kind = ""),
             PluginListingItem(`package` = "@magpie-community/middleware-thinking", name = "Thinking", kind = "middleware"),
+            PluginListingItem(`package` = "@magpie-community/page-window-warmup", name = "Window Warmup", kind = "page"),
+            PluginListingItem(`package` = "@magpie-community/page-model-quota", name = "Model Quota", kind = "page"),
+            PluginListingItem(`package` = "@magpie-community/page-fleet", name = "Fleet", kind = "page"),
             PluginListingItem(`package` = "@magpie-community/agent-freefall", name = "Freefall", kind = "agent"),
-            PluginListingItem(`package` = "@magpie-community/page-dashboard", name = "Custom Page", kind = "page"),
+            PluginListingItem(`package` = "@magpie-community/page-agent-office", name = "Agent Office", kind = "page"),
             PluginListingItem(`package` = "@magpie-community/opencode-agy-tui-auth", name = "Antigravity TUI", kind = ""),
             PluginListingItem(`package` = "@magpie-community/opencode-grok-auth", name = "Grok", kind = ""),
+            PluginListingItem(`package` = "@magpie-community/opencode-agy-cli-auth", name = "Antigravity CLI", kind = ""),
         )
 
         val defaultVisible = PluginFilterPolicy.visibleListings(listings, includeDesktopOrAgent = false)
-        assertEquals(4, defaultVisible.size)
+        assertEquals(8, defaultVisible.size)
         assertEquals(
-            listOf("Kiro", "Qoder", "Thinking", "Antigravity TUI"),
+            listOf("Kiro", "Qoder", "Sub2API Account", "Thinking", "Window Warmup", "Model Quota", "Fleet", "Antigravity TUI"),
             defaultVisible.map { it.name },
         )
-        assertEquals(3, PluginFilterPolicy.hiddenDesktopCount(listings))
+        assertEquals(4, PluginFilterPolicy.hiddenDesktopCount(listings))
+        assertEquals(MobilePluginTier.ACCOUNT_AND_PAGE, PluginFilterPolicy.classifyListing(listings[4]))
+        assertTrue(PluginFilterPolicy.isAccountManagementPlugin("@magpie-community/opencode-sub2api-account-auth"))
+        assertTrue(PluginFilterPolicy.isAccountManagementPlugin("@magpie-community/page-window-warmup", "page"))
+        assertTrue(!PluginFilterPolicy.isAccountManagementPlugin("@magpie-community/page-agent-office", "page"))
         assertTrue(PluginFilterPolicy.isDesktopBuiltin("skydive"))
         assertTrue(!PluginFilterPolicy.isDesktopBuiltin("warmups"))
 
         val optInVisible = PluginFilterPolicy.visibleListings(listings, includeDesktopOrAgent = true)
         assertEquals(listings.size, optInVisible.size)
+
+        // Curated fallbacks never duplicate already-listed packages
+        val merged = PluginMarket.mergeCuratedMobileFallbacks(listings)
+        assertEquals(1, merged.count { it.`package` == "@magpie-community/page-window-warmup" })
+        assertTrue(merged.any { it.`package` == "@magpie-community/page-usage-tree" })
     }
 
     @Test

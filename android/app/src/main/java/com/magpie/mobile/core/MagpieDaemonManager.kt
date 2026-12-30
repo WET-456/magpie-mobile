@@ -50,6 +50,21 @@ class MagpieDaemonManager(
     private var stopRequested = false
     private var restartAttempt = 0
 
+    @Volatile
+    var activeSystemProxy: String = ""
+        private set
+
+    @Volatile
+    var unexpectedExitCount: Int = 0
+        private set
+
+    fun currentSystemProxy(): String {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return ""
+        val proxy = cm.defaultProxy ?: return ""
+        val host = proxy.host
+        return if (!host.isNullOrBlank() && proxy.port > 0) "http://$host:${proxy.port}" else ""
+    }
+
     private val probeClient = OkHttpClient.Builder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
@@ -212,8 +227,9 @@ class MagpieDaemonManager(
 
             if (stopRequested) break
 
+            unexpectedExitCount++
             val err = "Core exited with code $exitCode"
-            appendLog("[android] $err")
+            appendLog("[android] $err (unexpected #$unexpectedExitCount — 若在后台发生，请在系统设置开启「无限制电池 + 自启动 + 锁定后台」)")
             _status.value = _status.value.copy(phase = DaemonPhase.ERROR, error = err)
             val wait = backoffMs()
             appendLog("[android] retrying in ${wait / 1000}s...")
@@ -266,10 +282,9 @@ class MagpieDaemonManager(
         }
 
         // Propagate Android Wi-Fi/VPN system HTTP proxy if configured.
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val proxy = cm?.defaultProxy
-        if (proxy != null && !proxy.host.isNullOrBlank() && proxy.port > 0) {
-            val proxyUrl = "http://${proxy.host}:${proxy.port}"
+        val proxyUrl = currentSystemProxy()
+        activeSystemProxy = proxyUrl
+        if (proxyUrl.isNotBlank()) {
             env["HTTP_PROXY"] = proxyUrl
             env["HTTPS_PROXY"] = proxyUrl
             env["http_proxy"] = proxyUrl

@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.safeSuspendCatching
+import kotlinx.coroutines.CancellationException
 import com.magpie.mobile.data.SubscriptionQuotaItem
 import com.magpie.mobile.data.UsageGroupItem
 import com.magpie.mobile.data.UsageRequestRow
@@ -72,6 +75,7 @@ import com.magpie.mobile.data.UsageResponse
 import com.magpie.mobile.data.UsageSeriesPoint
 import com.magpie.mobile.plugins.QuotaPaceMath
 import com.magpie.mobile.ui.components.DotKind
+import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieLogoTile
@@ -141,6 +145,21 @@ fun InsightsScreen(
     var selectedRequest by remember { mutableStateOf<UsageRequestRow?>(null) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            currency = cache.currency
+            cache.usageByPeriod[period]?.let {
+                usage = it
+                hasLoadedUsage = true
+            }
+            if (cache.quotasLoaded) {
+                quotas = cache.quotas
+                hasLoadedQuotas = true
+            }
+        }
+    }
 
     LaunchedEffect(period) {
         cache.usageByPeriod[period]?.let { usage = it }
@@ -148,6 +167,14 @@ fun InsightsScreen(
 
     LaunchedEffect(gatewayReady, mode, period, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
+        val alreadyFresh = refreshTick == 0 && app.preloader.isFresh() && (
+            (mode == UsageMode.LIMITS && hasLoadedQuotas) ||
+                (mode != UsageMode.LIMITS && cache.usageByPeriod[period] != null)
+            )
+        if (alreadyFresh) {
+            if (mode != UsageMode.LIMITS) usage = cache.usageByPeriod[period]
+            return@LaunchedEffect
+        }
         loading = true
         errorMsg = null
         try {
@@ -158,7 +185,7 @@ fun InsightsScreen(
                 cache.quotas = q
                 cache.quotasLoaded = true
             } else {
-                val s = runCatching { app.api.getSettings() }.getOrNull()
+                val s = safeSuspendCatching { app.api.getSettings() }.getOrNull()
                 if (s != null) {
                     val cur = s.currency.ifBlank { "usd" }
                     currency = cur
@@ -170,6 +197,8 @@ fun InsightsScreen(
                 cache.usageByPeriod = cache.usageByPeriod + (period to u)
                 cache.usageLoaded = true
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errorMsg = e.message ?: "读取用量失败"
         } finally {
@@ -180,13 +209,16 @@ fun InsightsScreen(
     LaunchedEffect(showLedgerSheet, period, gatewayReady) {
         if (!showLedgerSheet || !gatewayReady) return@LaunchedEffect
         loadingLedger = true
-        runCatching { app.api.getUsageRequests(period, offset = 0, limit = 50) }
-            .onSuccess { resp ->
-                requestRows = resp.rows
-                requestsTotal = resp.total
-            }
-            .onFailure { errorMsg = it.message }
-        loadingLedger = false
+        try {
+            safeSuspendCatching { app.api.getUsageRequests(period, offset = 0, limit = 50) }
+                .onSuccess { resp ->
+                    requestRows = resp.rows
+                    requestsTotal = resp.total
+                }
+                .onFailure { errorMsg = it.message }
+        } finally {
+            loadingLedger = false
+        }
     }
 
     Column(
@@ -215,7 +247,7 @@ fun InsightsScreen(
                     modifier = Modifier.size(38.dp),
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
+                        ExpressiveLoadingIndicator(color = c.accent, size = 20.dp)
                     } else {
                         Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(20.dp))
                     }
@@ -297,7 +329,7 @@ fun InsightsScreen(
                                 val key = "${item.provider}:${item.user}"
                                 refreshingQuotaKey = key
                                 scope.launch {
-                                    runCatching {
+                                    safeSuspendCatching {
                                         val updated = app.api.refreshQuota(item.provider, item.user.ifBlank { null })
                                         quotas = updated
                                         cache.quotas = updated
@@ -339,7 +371,7 @@ fun InsightsScreen(
                 if (loadingLedger || requestRows.size >= requestsTotal) return@RequestLedgerSheet
                 loadingLedger = true
                 scope.launch {
-                    runCatching {
+                    safeSuspendCatching {
                         val next = app.api.getUsageRequests(period, offset = requestRows.size, limit = 50)
                         requestRows = requestRows + next.rows
                         requestsTotal = next.total
@@ -823,7 +855,7 @@ private fun RequestLedgerSheet(
             Spacer(Modifier.height(12.dp))
             if (loading && rows.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(22.dp))
+                    ExpressiveLoadingIndicator(color = c.accent, size = 34.dp)
                 }
             } else if (rows.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {

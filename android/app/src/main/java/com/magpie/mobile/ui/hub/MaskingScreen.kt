@@ -31,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.MaskingPreviewResponse
 import com.magpie.mobile.data.MaskingSummaryResponse
 import com.magpie.mobile.data.SettingsSummary
@@ -80,7 +82,7 @@ fun MaskingScreen(
     val cache = app.uiCache
 
     var summary by remember { mutableStateOf(cache.maskingSummary) }
-    var settings by remember { mutableStateOf<SettingsSummary?>(null) }
+    var settings by remember { mutableStateOf(cache.settingsSummary) }
     var loading by remember { mutableStateOf(false) }
     var updating by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -91,21 +93,35 @@ fun MaskingScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            cache.maskingSummary?.let { summary = it }
+            cache.settingsSummary?.let { settings = it }
+        }
+    }
 
     LaunchedEffect(gatewayReady, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
+        if (refreshTick == 0 && cache.maskingLoaded && summary != null && settings != null && app.preloader.isFresh()) {
+            return@LaunchedEffect
+        }
         loading = true
         errorMsg = null
-        runCatching {
-            val s = app.api.getMaskingSummary(7)
-            val cfg = app.api.getSettings()
-            summary = s
-            settings = cfg
-            cache.maskingSummary = s
-            cache.maskingOff = cfg.maskingOff
-            cache.maskingLoaded = true
-        }.onFailure { errorMsg = it.message }
-        loading = false
+        try {
+            safeSuspendCatching {
+                val s = app.api.getMaskingSummary(7)
+                val cfg = app.api.getSettings()
+                summary = s
+                settings = cfg
+                cache.maskingSummary = s
+                cache.maskingOff = cfg.maskingOff
+                cache.maskingLoaded = true
+            }.onFailure { errorMsg = it.message }
+        } finally {
+            loading = false
+        }
     }
 
     Column(
@@ -166,7 +182,7 @@ fun MaskingScreen(
                                 onCheckedChange = { enabled ->
                                     updating = true
                                     scope.launch {
-                                        runCatching { settings = app.api.updateSettings(mapOf("redact" to JsonPrimitive(enabled))) }
+                                        safeSuspendCatching { settings = app.api.updateSettings(mapOf("redact" to JsonPrimitive(enabled))) }
                                             .onFailure { errorMsg = it.message }
                                         updating = false
                                     }
@@ -226,7 +242,7 @@ fun MaskingScreen(
                             onClick = {
                                 previewBusy = true
                                 scope.launch {
-                                    runCatching { app.api.previewMasking(previewInput) }
+                                    safeSuspendCatching { app.api.previewMasking(previewInput) }
                                         .onSuccess { previewResult = it }
                                         .onFailure { errorMsg = it.message }
                                     previewBusy = false

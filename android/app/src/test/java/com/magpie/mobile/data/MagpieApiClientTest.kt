@@ -290,12 +290,183 @@ class MagpieApiClientTest {
         val req1 = server.takeRequest()
         assertEquals("/v1/models", req1.path)
         assertEquals("Bearer mgp_probe_key", req1.getHeader("Authorization"))
+        assertEquals("no-cache, no-store", req1.getHeader("Cache-Control"))
+        assertEquals("no-cache", req1.getHeader("Pragma"))
 
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"invalid api key"}"""))
         val fail = api.probeGatewayModels(base, "bad_key")
         assertEquals(false, fail.ok)
         assertTrue(fail.models.isEmpty())
         assertTrue(fail.error.contains("HTTP 401"))
+    }
+
+    @Test
+    fun setCallerKeyAliasSetsAndClearsDefaultAlias() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"keys":[{"id":"k1","name":"mobile-dsh-go","off":false}]}"""))
+        api.setCallerKeyAlias("k1", "default", "opencode-zen-free/big-pickle")
+        val setReq = server.takeRequest()
+        assertEquals("/api/caller-keys/aliases-key", setReq.path)
+        val setBody = setReq.body.readUtf8()
+        assertTrue(setBody.contains("\"key\":\"k1\""))
+        assertTrue(setBody.contains("\"default\":\"opencode-zen-free/big-pickle\""))
+
+        server.enqueue(MockResponse().setBody("""{"keys":[{"id":"k1","name":"mobile-dsh-go","off":false}]}"""))
+        api.setCallerKeyAlias("k1", "default", "")
+        val clearReq = server.takeRequest()
+        assertEquals("/api/caller-keys/aliases-key", clearReq.path)
+        assertEquals("""{"key":"k1","aliases":{}}""", clearReq.body.readUtf8())
+    }
+
+    @Test
+    fun testProviderModelAndSaveProviderConfigPostExactGoSchemas() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"results":[{"protocol":"anthropic","ok":true,"status":200,"ms":142,"model":"claude-sonnet-4-6"}]}""",
+            ),
+        )
+        val testResp = api.testProviderModel("my-relay", "claude-sonnet-4-6")
+        assertTrue(testResp.results.single().ok)
+        assertEquals(142L, testResp.results.single().ms)
+        val testReq = server.takeRequest()
+        assertEquals("/api/provider/test", testReq.path)
+        val testBody = testReq.body.readUtf8()
+        assertTrue(testBody.contains("\"id\":\"my-relay\""))
+        assertTrue(testBody.contains("\"test\":[\"claude-sonnet-4-6\"]"))
+
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "providers": [
+                    {
+                      "id": "my-relay",
+                      "name": "My Relay",
+                      "chat": "https://relay.example.com/v1",
+                      "ready": true,
+                      "exposed": 1,
+                      "listOff": true,
+                      "priceRate": 0.5,
+                      "contexts": {"claude-sonnet-4-6": 200000},
+                      "outputs": {"claude-sonnet-4-6": 16384},
+                      "models": [
+                        {
+                          "id": "claude-sonnet-4-6",
+                          "name": "Claude 4.6",
+                          "on": true,
+                          "api": "anthropic",
+                          "images": true,
+                          "imageSet": true,
+                          "price": {"input": 3.0, "output": 15.0}
+                        }
+                      ]
+                    }
+                  ],
+                  "presets": [],
+                  "plugins": []
+                }
+                """.trimIndent(),
+            ),
+        )
+        val base = ProviderItem(id = "my-relay", name = "My Relay", chat = "https://relay.example.com/v1")
+        val pref = com.magpie.mobile.ui.providers.ProviderModelEditMath.buildModelPrefJson(
+            displayName = "Claude 4.6",
+            api = "anthropic",
+            imagesChoice = true,
+            inputPrice = 3.0,
+            outputPrice = 15.0,
+        )
+        val saved = api.saveProviderConfig(
+            base = base,
+            models = listOf("claude-sonnet-4-6"),
+            byHand = listOf("claude-sonnet-4-6"),
+            listOff = true,
+            priceRate = 0.5,
+            maxConcurrency = 4,
+            contexts = mapOf("claude-sonnet-4-6" to 200_000),
+            outputs = mapOf("claude-sonnet-4-6" to 16_384),
+            modelPrefs = mapOf("claude-sonnet-4-6" to pref),
+        )
+        val p = saved.providers.single()
+        assertTrue(p.listOff)
+        assertEquals(200_000, p.contexts["claude-sonnet-4-6"])
+        assertEquals("anthropic", p.models.single().api)
+        assertEquals(3.0, p.models.single().price?.input)
+
+        val saveReq = server.takeRequest()
+        assertEquals("/api/provider/save", saveReq.path)
+        val saveBody = saveReq.body.readUtf8()
+        assertTrue(saveBody.contains("\"byHand\":[\"claude-sonnet-4-6\"]"))
+        assertTrue(saveBody.contains("\"listOff\":true"))
+        assertTrue(saveBody.contains("\"priceRate\":0.5"))
+        assertTrue(saveBody.contains("\"maxConcurrency\":4"))
+        assertTrue(saveBody.contains("\"modelPrefs\""))
+        assertTrue(saveBody.contains("\"api\":\"anthropic\""))
+    }
+
+    @Test
+    fun accountManagementAndPluginPagesHitExactGoRoutes() = runBlocking {
+        // 1. Login usage & account actions
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"provider":"zcode","user":"user@example.com","plan":"Pro","checkinKey":"zcode:user@example.com","windows":[{"name":"Daily","used":20.0}]}]""",
+            ),
+        )
+        val quotas = api.getLoginUsage("zcode")
+        assertEquals("Pro", quotas.single().plan)
+        assertEquals("/api/login/usage?agent=zcode", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.loginAction(action = "switch", agent = "zcode", user = "user@example.com")
+        val swReq = server.takeRequest()
+        assertEquals("/api/login/switch", swReq.path)
+        assertTrue(swReq.body.readUtf8().contains("\"agent\":\"zcode\""))
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.setAccountName("zcode", "user@example.com", "主力号")
+        val nameReq = server.takeRequest()
+        assertEquals("/api/provider/accountname", nameReq.path)
+        assertTrue(nameReq.body.readUtf8().contains("\"alias\":\"主力号\""))
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.setAccountConcurrency("zcode", "user@example.com", 3)
+        val concReq = server.takeRequest()
+        assertEquals("/api/provider/accountconcurrency", concReq.path)
+        assertTrue(concReq.body.readUtf8().contains("\"limit\":3"))
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.setAccountCap("zcode", "user@example.com", 80.0)
+        val capReq = server.takeRequest()
+        assertEquals("/api/provider/accountcap", capReq.path)
+        assertTrue(capReq.body.readUtf8().contains("\"cap\":80.0"))
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.setProviderRouting("zcode", "drain")
+        val rtReq = server.takeRequest()
+        assertEquals("/api/provider/route", rtReq.path)
+        assertTrue(rtReq.body.readUtf8().contains("\"routing\":\"drain\""))
+
+        server.enqueue(MockResponse().setBody("""{"outcome":"ok","msg":"+100 积分","credit":"100","streak":3}"""))
+        val ck = api.checkinAccount("zcode", "zcode:user@example.com")
+        assertEquals("ok", ck.outcome)
+        assertEquals("+100 积分", ck.msg)
+        assertEquals(3, ck.streak)
+        assertEquals("/api/usage/checkin-account", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
+        api.keysAction(action = "add", providerId = "my-relay", key = "sk-1234", name = "Backup")
+        val keyReq = server.takeRequest()
+        assertEquals("/api/keys/add", keyReq.path)
+        assertTrue(keyReq.body.readUtf8().contains("\"key\":\"sk-1234\""))
+
+        // 2. Plugin pages endpoint
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"spec":"@magpie-community/page-window-warmup@latest","name":"@magpie-community/page-window-warmup","key":"plugin-window-warmup","title":"Window Warmup","titles":{"zh":"窗口预热"},"url":"/_magpie/plugin/0123456789abcdef0123456789abcdef/index.html","reads":["providers:list"]}]""",
+            ),
+        )
+        val pages = api.getPluginPages()
+        assertEquals("窗口预热", pages.single().titleZh())
+        assertEquals("/api/plugin-pages", server.takeRequest().path)
     }
 
     private fun fakeSharedPrefs(store: MutableMap<String, Any?>): SharedPreferences {

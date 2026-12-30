@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.GroupModelRef
 import com.magpie.mobile.data.RouteItem
 import com.magpie.mobile.data.RoutingGroupItem
@@ -105,14 +107,26 @@ fun RoutingScreen(
     var showCreateGroup by remember { mutableStateOf(false) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
-    LaunchedEffect(gatewayReady, refreshTick) {
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L && cache.routingLoaded) {
+            routes = cache.routes
+            totals = cache.traceTotals
+            groups = cache.routingGroups
+            availableModels = cache.groupModelRefs
+        }
+    }
+
+    LaunchedEffect(gatewayReady, refreshTick, catalogVersion) {
         if (!gatewayReady) return@LaunchedEffect
-        runCatching { app.api.getGroups() }.onSuccess { resp ->
+        safeSuspendCatching { app.api.getGroups() }.onSuccess { resp ->
             groups = resp.groups
             availableModels = resp.models
             cache.routingGroups = resp.groups
             cache.groupModelRefs = resp.models
+            cache.groupCount = resp.groups.size
             cache.routingLoaded = true
         }
     }
@@ -120,7 +134,7 @@ fun RoutingScreen(
     LaunchedEffect(gatewayReady, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
         while (true) {
-            runCatching { app.api.getTrace(after = 0) }
+            safeSuspendCatching { app.api.getTrace(after = 0) }
                 .onSuccess { resp ->
                     totals = resp.totals
                     cache.traceTotals = resp.totals
@@ -129,7 +143,7 @@ fun RoutingScreen(
                         routes = sorted
                         cache.routes = sorted
                     } else {
-                        val hist = runCatching { app.api.getRouteHistory() }.getOrNull()
+                        val hist = safeSuspendCatching { app.api.getRouteHistory() }.getOrNull()
                         if (hist != null) {
                             val sorted = hist.routes.sortedByDescending { it.id }.take(30)
                             routes = sorted
@@ -216,7 +230,9 @@ fun RoutingScreen(
                                 g = g,
                                 onToggle = { on ->
                                     scope.launch {
-                                        runCatching { app.api.switchGroup(g.id, on) }
+                                        safeSuspendCatching {
+                                            app.catalogSync.runGroupsMutation { app.api.switchGroup(g.id, on) }
+                                        }
                                             .onSuccess { groups = it.groups }
                                             .onFailure { Toast.makeText(context, "切换失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                                     }
@@ -224,7 +240,9 @@ fun RoutingScreen(
                                 onEdit = { editingGroup = g },
                                 onDelete = {
                                     scope.launch {
-                                        runCatching { app.api.deleteGroup(g.id) }
+                                        safeSuspendCatching {
+                                            app.catalogSync.runGroupsMutation { app.api.deleteGroup(g.id) }
+                                        }
                                             .onSuccess { groups = it.groups }
                                             .onFailure { Toast.makeText(context, "删除失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                                     }
@@ -274,7 +292,9 @@ fun RoutingScreen(
             availableModels = availableModels,
             onSave = { payload ->
                 scope.launch {
-                    runCatching { app.api.saveGroup(payload) }
+                    safeSuspendCatching {
+                        app.catalogSync.runGroupsMutation { app.api.saveGroup(payload) }
+                    }
                         .onSuccess {
                             groups = it.groups
                             showCreateGroup = false

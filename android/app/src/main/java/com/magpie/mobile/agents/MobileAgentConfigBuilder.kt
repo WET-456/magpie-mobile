@@ -1,5 +1,10 @@
 package com.magpie.mobile.agents
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -265,14 +270,14 @@ object MobileAgentConfigBuilder {
                             displayName: Magpie
                             baseUrl: $base/v1
                             apiKey: $key
-                            refreshSeconds: 300
+                            refreshSeconds: 30
                             maxRetries: 2
-                            timeoutMs: 300000
-                            firstEventTimeoutMs: 90000
-                            idleTimeoutMs: 60000
+                            timeoutMs: 1800000
+                            firstEventTimeoutMs: 300000
+                            idleTimeoutMs: 180000
                             searchMode: 'mcp'
                     """.trimIndent(),
-                    note = "如安装了 dsh-magpie-connect 插件，粘贴至 cordis.patch.yml 即可每 5 分钟自动同步全量模型。",
+                    note = "如安装了 dsh-magpie-connect 插件，粘贴至 cordis.patch.yml 即可每 30 秒自动同步最新模型列表。",
                 ),
             )
 
@@ -609,5 +614,209 @@ object MobileAgentConfigBuilder {
                 put("agent", agentId)
             }.toString()
         }
+    }
+
+    /**
+     * Multi-line `ai-provider:v1` payload verified against Kelivo's `importProvidersFromText`:
+     * imports OpenAI + Claude + Gemini endpoints into Kelivo in a single paste.
+     */
+    fun buildKelivoAllProtocolsSharePayload(
+        gatewayUrl: String,
+        apiKey: String,
+    ): String = listOf(
+        AgentProtocol.OPENAI_CHAT,
+        AgentProtocol.ANTHROPIC,
+        AgentProtocol.GEMINI,
+    ).joinToString("\n") { proto ->
+        buildRikkaHubSharePayload(gatewayUrl, apiKey, proto)
+    }
+
+    /**
+     * Idempotently inserts or updates the `dsh-magpie-connect` entry inside `cordis.patch.yml`
+     * without clobbering any other user plugin blocks.
+     */
+    fun mergeCordisPatchYaml(
+        existingYaml: String,
+        gatewayUrl: String,
+        apiKey: String,
+    ): String {
+        val base = gatewayUrl.trimEnd('/')
+        val key = apiKey.ifBlank { "magpie" }
+        val block = """
+            - id: dsh-magpie-connect
+              name: 'dsh-magpie-connect'
+              config:
+                providerId: dsh-magpie-connect
+                displayName: Magpie
+                baseUrl: $base/v1
+                apiKey: $key
+                refreshSeconds: 30
+                maxRetries: 2
+                timeoutMs: 1800000
+                firstEventTimeoutMs: 300000
+                idleTimeoutMs: 180000
+                searchMode: 'mcp'
+        """.trimIndent()
+        val trimmed = existingYaml.trim()
+        if (trimmed.isEmpty()) return "$block\n"
+
+        val lines = existingYaml.replace("\r\n", "\n").split('\n')
+        val out = mutableListOf<String>()
+        var i = 0
+        var replaced = false
+        while (i < lines.size) {
+            val line = lines[i]
+            if (line.trimStart().startsWith("- id:") && line.contains("dsh-magpie-connect")) {
+                out.addAll(block.split('\n'))
+                replaced = true
+                i++
+                // Skip indented continuation lines belonging to this list item
+                while (i < lines.size) {
+                    val next = lines[i]
+                    if (next.trimStart().startsWith("- ") && !next.startsWith("  ")) break
+                    i++
+                }
+            } else {
+                out.add(line)
+                i++
+            }
+        }
+        if (!replaced) {
+            if (out.isNotEmpty() && out.last().isNotBlank()) out.add("")
+            out.addAll(block.split('\n'))
+        }
+        return out.joinToString("\n").trimEnd() + "\n"
+    }
+
+    private val prettyJson = Json { prettyPrint = true; ignoreUnknownKeys = true }
+
+    /**
+     * Idempotently merges Magpie's provider block into `~/.openclaw/openclaw.json` (`models.mode = "merge"`)
+     * while preserving every other existing key/provider/channel inside BotDrop / OpenClaw.
+     */
+    fun mergeOpenClawJson(
+        existingJson: String,
+        gatewayUrl: String,
+        apiKey: String,
+        model: String = "",
+        protocol: AgentProtocol = AgentProtocol.OPENAI_CHAT,
+        exposedModels: List<String> = emptyList(),
+    ): String {
+        val base = gatewayUrl.trimEnd('/')
+        val key = apiKey.ifBlank { "magpie" }
+        val modelId = model.ifBlank { exposedModels.firstOrNull().orEmpty().ifBlank { "default" } }
+        val apiType = if (protocol == AgentProtocol.ANTHROPIC) "anthropic-messages" else "openai-completions"
+        val baseUrl = if (protocol == AgentProtocol.ANTHROPIC) base else "$base/v1"
+
+        val rootMap: MutableMap<String, JsonElement> = runCatching {
+            if (existingJson.isBlank()) mutableMapOf()
+            else (prettyJson.parseToJsonElement(existingJson) as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        }.getOrDefault(mutableMapOf())
+
+        // Merge agents.defaults.model.primary = "magpie/$modelId"
+        val agentsMap = (rootMap["agents"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        val defaultsMap = (agentsMap["defaults"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        val modelMap = (defaultsMap["model"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        modelMap["primary"] = JsonPrimitive("magpie/$modelId")
+        defaultsMap["model"] = JsonObject(modelMap)
+        agentsMap["defaults"] = JsonObject(defaultsMap)
+        rootMap["agents"] = JsonObject(agentsMap)
+
+        // Merge models.mode = "merge" & models.providers.magpie
+        val modelsMap = (rootMap["models"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        modelsMap["mode"] = JsonPrimitive("merge")
+        val providersMap = (modelsMap["providers"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        val modelIds = (listOf(modelId) + exposedModels.take(12)).distinct().filter { it.isNotBlank() }
+        val magpieProvider = buildJsonObject {
+            put("baseUrl", baseUrl)
+            put("api", apiType)
+            put("apiKey", key)
+            put("models", buildJsonArray {
+                modelIds.forEach { id ->
+                    add(buildJsonObject {
+                        put("id", id)
+                        put("name", id)
+                    })
+                }
+            })
+        }
+        providersMap["magpie"] = magpieProvider
+        modelsMap["providers"] = JsonObject(providersMap)
+        rootMap["models"] = JsonObject(modelsMap)
+
+        return prettyJson.encodeToString(JsonObject.serializer(), JsonObject(rootMap)) + "\n"
+    }
+
+    /**
+     * Builds target relative file map (`relative/path` under `$HOME`) for automated writing into Termux.
+     */
+    fun buildTermuxAutoFiles(
+        sub: TermuxSubAgent,
+        gatewayUrl: String,
+        apiKey: String,
+        model: String = "",
+        gatewayFiles: Map<String, String> = emptyMap(),
+    ): Map<String, String> {
+        if (gatewayFiles.isNotEmpty()) {
+            return gatewayFiles.entries.associate { (rawPath, content) ->
+                val rel = rawPath.trim()
+                    .removePrefix("~/")
+                    .removePrefix("\$HOME/")
+                    .trimStart('/')
+                rel to content
+            }.filterKeys { it.isNotBlank() }
+        }
+        val base = gatewayUrl.trimEnd('/')
+        val key = apiKey.ifBlank { "magpie" }
+        val modelId = model.ifBlank { "default" }
+        return when (sub) {
+            TermuxSubAgent.CLAUDE -> mapOf(
+                ".claude/settings.json" to prettyJson.encodeToString(
+                    JsonObject.serializer(),
+                    buildJsonObject {
+                        put("env", buildJsonObject {
+                            put("ANTHROPIC_BASE_URL", base)
+                            put("ANTHROPIC_API_KEY", key)
+                            put("ANTHROPIC_MODEL", modelId)
+                        })
+                    },
+                ) + "\n",
+            )
+            TermuxSubAgent.CODEX -> mapOf(
+                ".codex/.env" to "OPENAI_BASE_URL=$base/v1\nOPENAI_API_KEY=$key\n",
+            )
+            TermuxSubAgent.OPENCODE -> mapOf(
+                ".config/opencode/magpie.env" to
+                    "OPENAI_BASE_URL=$base/v1\nOPENAI_API_KEY=$key\nANTHROPIC_BASE_URL=$base\nANTHROPIC_API_KEY=$key\n",
+            )
+            TermuxSubAgent.DSH -> mapOf(
+                ".dsh/magpie.env" to "MAGPIE_GATEWAY_KEY=$key\nOPENAI_BASE_URL=$base/v1\nOPENAI_API_KEY=$key\n",
+            )
+            TermuxSubAgent.GEMINI -> mapOf(
+                ".gemini/.env" to "GOOGLE_GEMINI_BASE_URL=$base\nGEMINI_API_KEY=$key\n",
+            )
+            TermuxSubAgent.PI, TermuxSubAgent.DROIDCLAW -> mapOf(
+                ".magpie-env" to "OPENAI_BASE_URL=$base/v1\nOPENAI_API_KEY=$key\nMODEL=$modelId\n",
+            )
+        }
+    }
+
+    /**
+     * Generates a safe POSIX `sh` script using base64 payloads to atomically create/update files under `$HOME`.
+     */
+    fun buildPosixFilesWriteScript(relativeFiles: Map<String, String>): String {
+        val sb = StringBuilder()
+        sb.append("set -e\n")
+        relativeFiles.forEach { (relPath, content) ->
+            val safeRel = relPath.trim().removePrefix("~/").trimStart('/').replace("'", "")
+            if (safeRel.isBlank() || safeRel.contains("..")) return@forEach
+            val b64 = Base64.getEncoder().encodeToString(content.toByteArray(StandardCharsets.UTF_8))
+            val dir = safeRel.substringBeforeLast('/', "")
+            if (dir.isNotBlank()) {
+                sb.append("mkdir -p \"\$HOME/$dir\"\n")
+            }
+            sb.append("printf '%s' '$b64' | base64 -d > \"\$HOME/$safeRel\"\n")
+        }
+        return sb.toString()
     }
 }

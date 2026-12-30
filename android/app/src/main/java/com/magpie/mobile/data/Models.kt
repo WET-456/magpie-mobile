@@ -76,6 +76,31 @@ data class ProviderKeyInfo(
 )
 
 @Serializable
+data class ProviderLoginItem(
+    val agent: String = "",
+    val user: String = "",
+    val plan: String = "",
+    val seen: String = "",
+    val active: Boolean = false,
+    val on: Boolean = true,
+    val paused: Boolean = false,
+    val lapsed: String = "",
+    val until: String = "",
+)
+
+@Serializable
+data class ProviderKeyListItem(
+    val id: String = "",
+    val name: String = "",
+    val masked: String = "",
+    val active: Boolean = false,
+    val on: Boolean = true,
+    val protocol: String = "",
+    val weight: Double = 0.0,
+    val plan: String = "",
+)
+
+@Serializable
 data class ProviderAccountInfo(
     val agent: String = "",
     val user: String = "",
@@ -85,16 +110,43 @@ data class ProviderAccountInfo(
     /** Go's accountJSON.Builtin is a string (`json:"builtin,omitempty"`), e.g. `"opencode-zen-free"`. */
     val builtin: String = "",
     val noUsage: Boolean = false,
+    val logins: List<ProviderLoginItem> = emptyList(),
+)
+
+@Serializable
+data class ModelPriceItem(
+    val input: Double = 0.0,
+    val output: Double = 0.0,
+    val cacheRead: Double = 0.0,
+    val cacheWrite: Double = 0.0,
 )
 
 @Serializable
 data class ProviderModelItem(
     val id: String = "",
     val name: String = "",
+    val default: String = "",
     val on: Boolean = true,
     val images: Boolean = false,
+    val imageSet: Boolean = false,
+    val ownImages: Boolean = false,
+    val kept: List<String> = emptyList(),
+    val efforts: List<String> = emptyList(),
+    val reasonless: Boolean = false,
     val context: Int = 0,
+    val listed: Int = 0,
     val output: Int = 0,
+    val listedOutput: Int = 0,
+    val api: String = "",
+    val auto: List<String> = emptyList(),
+    val same: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val system: String = "",
+    val upstream: String = "",
+    val proxy: String = "",
+    val override: Boolean = false,
+    val price: ModelPriceItem? = null,
+    val list: ModelPriceItem? = null,
     val free: Boolean = false,
     val zero: Boolean = false,
     val rate: Double = 0.0,
@@ -104,6 +156,18 @@ data class ProviderModelItem(
     @SerialName("disabled") val disabledPattern: String = "",
 ) {
     val disabled: Boolean get() = disabledPattern.isNotBlank()
+    val hasCustomSettings: Boolean
+        get() = default.isNotBlank() ||
+            imageSet ||
+            kept.isNotEmpty() ||
+            reasonless ||
+            api.isNotBlank() ||
+            headers.isNotEmpty() ||
+            system.isNotBlank() ||
+            proxy.isNotBlank() ||
+            upstream.isNotBlank() ||
+            override ||
+            price != null
 }
 
 @Serializable
@@ -129,10 +193,12 @@ data class ProviderItem(
     val icon: String = "",
     val preset: String = "",
     val host: String = "",
+    val website: String = "",
     val chat: String = "",
     val responses: String = "",
     val anthropic: String = "",
     val gemini: String = "",
+    val modelsURL: String = "",
     val key: ProviderKeyInfo = ProviderKeyInfo(),
     val account: ProviderAccountInfo? = null,
     val ready: Boolean = false,
@@ -140,9 +206,46 @@ data class ProviderItem(
     val offUntil: String = "",
     val listError: String = "",
     val models: List<ProviderModelItem> = emptyList(),
+    val chosen: List<String> = emptyList(),
+    val speaks: List<String> = emptyList(),
     val exposed: Int = 0,
+    val noModels: Boolean = false,
+    val bestInFamily: Boolean = false,
+    val freeOnly: Boolean = false,
+    val listOff: Boolean = false,
+    val unlisted: Boolean = false,
     val routing: String = "",
     val proxy: String = "",
+    val priceRate: Double = 0.0,
+    val countFree: Boolean = false,
+    val maxConcurrency: Int? = null,
+    val pluginConcurrency: Int = 0,
+    val maxRPM: Int = 0,
+    val firstToken: Int = 0,
+    val replayReasoning: Boolean = false,
+    val passErrors: Boolean = false,
+    val streamOff: Boolean = false,
+    val streamOnly: Boolean = false,
+    val http1: Boolean = false,
+    val insecureTLS: Boolean = false,
+    val takesInsecureTLS: Boolean = false,
+    val takesHTTP1: Boolean = false,
+    val takesPassErrors: Boolean = false,
+    val takesListOff: Boolean = false,
+    val takesModelHeaders: Boolean = false,
+    val picksUpstream: Boolean = false,
+    val takesCheckin: Boolean = false,
+    val headers: Map<String, String> = emptyMap(),
+    val accountNames: Map<String, String> = emptyMap(),
+    val accountUsers: Map<String, String> = emptyMap(),
+    val accountSeats: Map<String, String> = emptyMap(),
+    val accountConcurrency: Map<String, Int> = emptyMap(),
+    val accountCaps: Map<String, Double> = emptyMap(),
+    val accountProxies: Map<String, String> = emptyMap(),
+    val keyList: List<ProviderKeyListItem> = emptyList(),
+    val contexts: Map<String, Int> = emptyMap(),
+    val outputs: Map<String, Int> = emptyMap(),
+    val compacts: Map<String, Int> = emptyMap(),
     val unredacted: Boolean = false,
     val searches: Boolean = false,
     val balanceURL: String = "",
@@ -578,6 +681,20 @@ data class QuotaWindow(
 )
 
 @Serializable
+data class CheckinResultItem(
+    val user: String = "",
+    val name: String = "",
+    val by: String = "",
+    val outcome: String = "",
+    val msg: String = "",
+    val credit: String = "",
+    val streak: Int = 0,
+    val day: String = "",
+    val again: Boolean = false,
+    val asked: Boolean = false,
+)
+
+@Serializable
 data class SubscriptionQuotaItem(
     val provider: String = "",
     val name: String = "",
@@ -588,8 +705,29 @@ data class SubscriptionQuotaItem(
     val kind: String = "",
     val off: Boolean = false,
     val error: String = "",
+    val checkins: Boolean = false,
+    val checkinBy: String = "",
+    val checkinKey: String = "",
+    val checkinOff: Boolean = false,
+    val checkin: CheckinResultItem? = null,
     val windows: List<QuotaWindow> = emptyList(),
 )
+
+@Serializable
+data class PluginPageItem(
+    val spec: String = "",
+    val name: String = "",
+    val key: String = "",
+    val title: String = "",
+    val titles: Map<String, String> = emptyMap(),
+    val icon: String = "",
+    val url: String = "",
+    val reads: List<String> = emptyList(),
+    val service: String = "",
+    val keepAlive: Boolean = false,
+) {
+    fun titleZh(): String = titles["zh-CN"] ?: titles["zh"] ?: title.ifBlank { name }
+}
 
 // ---- /api/sessions ----
 

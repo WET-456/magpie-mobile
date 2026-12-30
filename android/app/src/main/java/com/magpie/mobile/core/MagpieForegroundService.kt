@@ -8,9 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.MainActivity
@@ -20,32 +25,45 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MagpieForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var statusJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var proxyDebounceJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        registerNetworkMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as MagpieApplication
         when (intent?.action) {
             ACTION_STOP -> {
-                app.daemon.stop()
-                releaseWakeLock()
+                heartbeatJob?.cancel()
+                heartbeatJob = null
+                releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                serviceScope.launch(Dispatchers.IO) {
+                    app.daemon.stop()
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
-                app.daemon.restart()
+                serviceScope.launch(Dispatchers.IO) {
+                    app.daemon.restart()
+                }
             }
             else -> {
                 app.daemon.startIfNeeded()
@@ -53,13 +71,15 @@ class MagpieForegroundService : Service() {
         }
 
         val notif = buildNotification(app.daemon.status.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
 
-        if (app.prefs.keepWakeLock) acquireWakeLock() else releaseWakeLock()
+        if (app.prefs.keepWakeLock) acquireLocks() else releaseLocks()
 
         if (statusJob == null) {
             statusJob = serviceScope.launch {
@@ -69,43 +89,129 @@ class MagpieForegroundService : Service() {
                 }
             }
         }
+        if (heartbeatJob == null) {
+            heartbeatJob = serviceScope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(HEARTBEAT_INTERVAL_MS)
+                    if (app.prefs.runMode.value != RunMode.LOCAL) continue
+                    if (app.prefs.keepWakeLock) acquireLocks() else releaseLocks()
+                    app.daemon.startIfNeeded()
+                }
+            }
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        unregisterNetworkMonitor()
+        proxyDebounceJob?.cancel()
+        heartbeatJob?.cancel()
         statusJob?.cancel()
         serviceScope.cancel()
-        releaseWakeLock()
+        releaseLocks()
         super.onDestroy()
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "magpie:gateway").apply {
-            setReferenceCounted(false)
-            acquire(12 * 60 * 60 * 1000L) // renew safely
+    private fun registerNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = scheduleProxyCheck()
+            override fun onLost(network: Network) = scheduleProxyCheck()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleProxyCheck()
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }.onFailure {
+            Log.w(TAG, "Failed to register NetworkCallback: ${it.message}")
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun scheduleProxyCheck() {
+        val app = application as? MagpieApplication ?: return
+        if (app.prefs.runMode.value != RunMode.LOCAL) return
+        proxyDebounceJob?.cancel()
+        proxyDebounceJob = serviceScope.launch(Dispatchers.IO) {
+            delay(1_500L)
+            val st = app.daemon.status.value
+            if (st.phase != DaemonPhase.RUNNING || st.isRemote) return@launch
+            val currentProxy = app.daemon.currentSystemProxy()
+            val bootedProxy = app.daemon.activeSystemProxy
+            if (currentProxy != bootedProxy) {
+                app.daemon.appendLog(
+                    "[android] system proxy changed (${bootedProxy.ifBlank { "direct" }} -> ${currentProxy.ifBlank { "direct" }}); restarting gateway",
+                )
+                app.daemon.restart()
+            }
+        }
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val existing = wakeLock
+                if (existing == null || !existing.isHeld) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "magpie:gateway").apply {
+                        setReferenceCounted(false)
+                        acquire(WAKE_LOCK_TIMEOUT_MS)
+                    }
+                } else {
+                    existing.acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            }
+        }
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null && wifiLock?.isHeld != true) {
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "magpie:wifi").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseLocks() {
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Remove legacy IMPORTANCE_LOW channel that OEM ROMs hid from the status bar & froze aggressively.
+            runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
                     getString(R.string.notif_channel_gateway),
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = getString(R.string.notif_channel_gateway_desc)
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -132,51 +238,68 @@ class MagpieForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = when {
-            st.isRemote -> "Remote · ${st.webUrl}"
-            st.phase == DaemonPhase.RUNNING -> "Running · ${st.gatewayUrl}"
-            st.phase == DaemonPhase.STARTING -> "Starting gateway..."
-            st.phase == DaemonPhase.ERROR -> st.error ?: "Error"
-            else -> "Stopped"
+            st.isRemote -> "远程模式 · ${st.webUrl}"
+            st.phase == DaemonPhase.RUNNING -> "运行中 · ${st.gatewayUrl.removePrefix("http://")}"
+            st.phase == DaemonPhase.STARTING -> "正在启动本机网关…"
+            st.phase == DaemonPhase.ERROR -> st.error ?: "网关异常，正在自动恢复"
+            else -> "已停止"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_magpie)
-            .setContentTitle("Magpie")
+            .setContentTitle("Magpie 本地网关")
             .setContentText(text)
             .setContentIntent(openIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(st.phase == DaemonPhase.RUNNING || st.phase == DaemonPhase.STARTING)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
-            .addAction(0, "Restart", restartIntent)
-            .addAction(0, "Stop", stopIntent)
+            .addAction(0, "重启", restartIntent)
+            .addAction(0, "停止", stopIntent)
             .build()
     }
 
     companion object {
-        const val CHANNEL_ID = "magpie_gateway"
+        private const val TAG = "MagpieFGS"
+        private const val LEGACY_CHANNEL_ID = "magpie_gateway"
+        const val CHANNEL_ID = "magpie_gateway_v2"
         const val NOTIF_ID = 3425
+        private const val WAKE_LOCK_TIMEOUT_MS = 12 * 60 * 60 * 1000L
+        private const val HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000L
+
         const val ACTION_START = "com.magpie.mobile.action.START"
         const val ACTION_STOP = "com.magpie.mobile.action.STOP"
         const val ACTION_RESTART = "com.magpie.mobile.action.RESTART"
 
-        fun start(context: Context) {
+        fun start(context: Context): Boolean = runCatching {
             val intent = Intent(context, MagpieForegroundService::class.java).apply { action = ACTION_START }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "Unable to start foreground service: ${err.javaClass.simpleName}: ${err.message}")
+            false
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, MagpieForegroundService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            runCatching {
+                val intent = Intent(context, MagpieForegroundService::class.java).apply { action = ACTION_STOP }
+                context.startService(intent)
+            }
         }
 
         fun restart(context: Context) {
-            val intent = Intent(context, MagpieForegroundService::class.java).apply { action = ACTION_RESTART }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                val intent = Intent(context, MagpieForegroundService::class.java).apply { action = ACTION_RESTART }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
     }

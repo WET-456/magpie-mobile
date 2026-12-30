@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Schedule
@@ -60,6 +62,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -95,12 +99,14 @@ import com.magpie.mobile.BuildConfig
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.BuiltinPluginItem
 import com.magpie.mobile.data.PluginEntryItem
 import com.magpie.mobile.data.PluginGithubRepo
 import com.magpie.mobile.data.PluginHeldInfo
 import com.magpie.mobile.data.PluginListingItem
 import com.magpie.mobile.data.PluginNpmMeta
+import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.plugins.MobilePluginTier
 import com.magpie.mobile.plugins.PluginFilterPolicy
@@ -109,6 +115,7 @@ import com.magpie.mobile.plugins.PluginMarket
 import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
+import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieLogoTile
@@ -133,8 +140,14 @@ import kotlinx.serialization.json.JsonObject
 private enum class PluginTab(val label: String) {
     INSTALLED("已安装"),
     PROXIES("订阅反代"),
-    MIDDLEWARE("中间件"),
+    EXTENSIONS("账号扩展"),
     BUILTIN("内置"),
+}
+
+private enum class ExtensionSubFilter(val label: String) {
+    ALL("全部"),
+    ACCOUNT_PAGES("账号与看板"),
+    MIDDLEWARE("中间件与工具"),
 }
 
 private data class PluginDetail(
@@ -142,7 +155,7 @@ private data class PluginDetail(
     val entry: PluginEntryItem?,
 )
 
-private enum class PluginAction { INSTALL, UPDATE, SIGN_IN, INSTALLED, NEEDS_FULL }
+private enum class PluginAction { INSTALL, UPDATE, SIGN_IN, OPEN_PAGE, INSTALLED, NEEDS_FULL }
 
 /**
  * Magpie-faithful mobile Plugin Center porting desktop Magpie's full plugin ecosystem:
@@ -159,6 +172,7 @@ fun PluginsScreen(
     app: MagpieApplication,
     status: DaemonStatus,
     onBack: (() -> Unit)? = null,
+    onOpenProvider: ((String) -> Unit)? = null,
 ) {
     val c = MagpieTheme.colors
     val context = LocalContext.current
@@ -168,11 +182,13 @@ fun PluginsScreen(
     val showDesktopOptIn by app.prefs.showDesktopAgentPlugins.collectAsState()
 
     var tab by remember { mutableStateOf(PluginTab.PROXIES) }
+    var extFilter by remember { mutableStateOf(ExtensionSubFilter.ALL) }
     var query by remember { mutableStateOf("") }
     var installedRaw by remember { mutableStateOf(cache.installedPlugins) }
     var listingsRaw by remember { mutableStateOf(cache.pluginListings) }
     var githubRepos by remember { mutableStateOf(cache.githubRepos) }
     var builtinsRaw by remember { mutableStateOf(cache.builtinPlugins) }
+    var pluginPages by remember { mutableStateOf(cache.pluginPages) }
     var npm by remember { mutableStateOf(cache.pluginNpm) }
     var npmSearchHits by remember { mutableStateOf<List<PluginListingItem>>(emptyList()) }
     var npmSearching by remember { mutableStateOf(false) }
@@ -193,65 +209,93 @@ fun PluginsScreen(
     var removeTarget by remember { mutableStateOf<PluginEntryItem?>(null) }
     var heldWarning by remember { mutableStateOf<PluginHeldInfo?>(null) }
     var showManualInstall by remember { mutableStateOf(false) }
+    var openingPage by remember { mutableStateOf<PluginPageItem?>(null) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            if (cache.pluginsLoaded) {
+                installedRaw = cache.installedPlugins
+                bunReady = cache.bunReady
+                bunVersion = cache.bunVersion
+                chinaMirror = cache.chinaMirror
+                hasLoaded = true
+            }
+            if (cache.pluginListings.isNotEmpty()) listingsRaw = cache.pluginListings
+            if (cache.githubRepos.isNotEmpty()) githubRepos = cache.githubRepos
+            if (cache.builtinPlugins.isNotEmpty()) builtinsRaw = cache.builtinPlugins
+            if (cache.pluginPages.isNotEmpty()) pluginPages = cache.pluginPages
+            if (cache.pluginSubs.isNotEmpty()) pluginSubs = cache.pluginSubs
+        }
+    }
 
     LaunchedEffect(gatewayReady, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
-        loading = true
+        val silent = refreshTick == 0 && hasLoaded && app.preloader.isFresh()
+        if (!silent) loading = true
         errorMsg = null
         var listingsStale = false
-        coroutineScope {
-            val plDef = async { runCatching { app.api.getPlugins() } }
-            val lsDef = async { runCatching { app.api.getPluginListings() } }
-            val prDef = async { runCatching { app.api.getProviders() } }
-            val biDef = async { runCatching { app.api.getBuiltinPlugins() } }
-            plDef.await()
-                .onSuccess { resp ->
-                    installedRaw = resp.plugins
-                    bunReady = resp.bun
-                    bunVersion = resp.bunVersion
-                    chinaMirror = resp.mirror
-                    cache.installedPlugins = resp.plugins
-                    cache.bunReady = resp.bun
-                    cache.bunVersion = resp.bunVersion
-                    cache.chinaMirror = resp.mirror
-                    if (resp.error.isNotBlank()) errorMsg = resp.error
+        try {
+            coroutineScope {
+                val plDef = async { safeSuspendCatching { app.api.getPlugins() } }
+                val lsDef = async { safeSuspendCatching { app.api.getPluginListings() } }
+                val prDef = async { safeSuspendCatching { app.api.getProviders() } }
+                val biDef = async { safeSuspendCatching { app.api.getBuiltinPlugins() } }
+                val pgDef = async { safeSuspendCatching { app.api.getPluginPages() } }
+                plDef.await()
+                    .onSuccess { resp ->
+                        installedRaw = resp.plugins
+                        bunReady = resp.bun
+                        bunVersion = resp.bunVersion
+                        chinaMirror = resp.mirror
+                        cache.installedPlugins = resp.plugins
+                        cache.bunReady = resp.bun
+                        cache.bunVersion = resp.bunVersion
+                        cache.chinaMirror = resp.mirror
+                        if (resp.error.isNotBlank()) errorMsg = resp.error
+                    }
+                    .onFailure { errorMsg = it.message ?: "读取插件失败" }
+                lsDef.await().onSuccess {
+                    listingsRaw = it.listings
+                    cache.pluginListings = it.listings
+                    listingsStale = it.stale
                 }
-                .onFailure { errorMsg = it.message ?: "读取插件失败" }
-            lsDef.await().onSuccess {
-                listingsRaw = it.listings
-                cache.pluginListings = it.listings
-                listingsStale = it.stale
+                prDef.await().onSuccess {
+                    pluginSubs = it.plugins
+                    app.catalogSync.applyProvidersSnapshot(it)
+                }
+                biDef.await().onSuccess {
+                    builtinsRaw = it
+                    cache.builtinPlugins = it
+                }
+                pgDef.await().onSuccess {
+                    pluginPages = it
+                    cache.pluginPages = it
+                }
             }
-            prDef.await().onSuccess {
-                pluginSubs = it.plugins
-                cache.pluginSubs = it.plugins
-            }
-            biDef.await().onSuccess {
-                builtinsRaw = it
-                cache.builtinPlugins = it
-            }
+            hasLoaded = true
+            cache.pluginsLoaded = true
+        } finally {
+            loading = false
         }
-        hasLoaded = true
-        cache.pluginsLoaded = true
-        loading = false
 
         // Non-blocking background enrichments: stale market, npm stats/icons, and GitHub magpie-plugin repos
         if (listingsStale) {
-            runCatching { app.api.getPluginListings(wait = true) }
+            safeSuspendCatching { app.api.getPluginListings(wait = true) }
                 .onSuccess {
                     listingsRaw = it.listings
                     cache.pluginListings = it.listings
                 }
         }
-        val ghFirst = runCatching { app.api.getPluginGithub() }.getOrNull()
+        val ghFirst = safeSuspendCatching { app.api.getPluginGithub() }.getOrNull()
         if (ghFirst != null && ghFirst.repos.isNotEmpty()) {
             githubRepos = ghFirst.repos
             cache.githubRepos = ghFirst.repos
         }
         if (ghFirst?.stale == true) {
-            runCatching { app.api.getPluginGithub(wait = true) }
+            safeSuspendCatching { app.api.getPluginGithub(wait = true) }
                 .onSuccess {
                     if (it.repos.isNotEmpty()) {
                         githubRepos = it.repos
@@ -262,13 +306,13 @@ fun PluginsScreen(
 
         val names = PluginMarket.npmNames(listingsRaw, installedRaw)
         if (names.isNotEmpty()) {
-            val first = runCatching { app.api.getPluginNpm(names) }.getOrNull()
+            val first = safeSuspendCatching { app.api.getPluginNpm(names) }.getOrNull()
             if (first != null) {
                 npm = npm + first.npm
                 cache.pluginNpm = npm
             }
             if (first?.stale == true) {
-                runCatching { app.api.getPluginNpm(names, wait = true) }
+                safeSuspendCatching { app.api.getPluginNpm(names, wait = true) }
                     .onSuccess {
                         npm = npm + it.npm
                         cache.pluginNpm = npm
@@ -277,7 +321,7 @@ fun PluginsScreen(
         }
         if (listingsRaw.any { it.icon.isBlank() }) {
             delay(1500)
-            runCatching { app.api.getPluginListings() }
+            safeSuspendCatching { app.api.getPluginListings() }
                 .onSuccess { refreshed ->
                     if (refreshed.listings.isNotEmpty()) {
                         listingsRaw = refreshed.listings
@@ -301,8 +345,9 @@ fun PluginsScreen(
         if (!gatewayReady || !needsNamedPoll) return@LaunchedEffect
         for (i in 0 until 12) {
             delay(1200)
-            val pl = runCatching { app.api.getPlugins() }.getOrNull()
-            val pr = runCatching { app.api.getProviders() }.getOrNull()
+            val pl = safeSuspendCatching { app.api.getPlugins() }.getOrNull()
+            val pr = safeSuspendCatching { app.api.getProviders() }.getOrNull()
+            val pg = safeSuspendCatching { app.api.getPluginPages() }.getOrNull()
             if (pl != null) {
                 installedRaw = pl.plugins
                 cache.installedPlugins = pl.plugins
@@ -310,6 +355,10 @@ fun PluginsScreen(
             if (pr != null) {
                 pluginSubs = pr.plugins
                 cache.pluginSubs = pr.plugins
+            }
+            if (pg != null) {
+                pluginPages = pg
+                cache.pluginPages = pg
             }
             val settled = pl?.plugins?.none { e ->
                 !e.off && e.error.isBlank() && (
@@ -323,21 +372,26 @@ fun PluginsScreen(
     // Desktop live npm search (`/api/plugins/search?q=…`) when typing 2+ chars
     LaunchedEffect(gatewayReady, query, tab) {
         val q = query.trim()
-        if (!gatewayReady || q.length < 2 || (tab != PluginTab.PROXIES && tab != PluginTab.MIDDLEWARE)) {
+        if (!gatewayReady || q.length < 2 || (tab != PluginTab.PROXIES && tab != PluginTab.EXTENSIONS)) {
             npmSearchHits = emptyList()
             npmSearching = false
             return@LaunchedEffect
         }
         npmSearching = true
-        delay(350)
-        runCatching { app.api.searchPluginsNpm(q) }
-            .onSuccess { resp -> npmSearchHits = resp.hits.map(PluginMarket::hitToListing) }
-            .onFailure { npmSearchHits = emptyList() }
-        npmSearching = false
+        try {
+            delay(350)
+            safeSuspendCatching { app.api.searchPluginsNpm(q) }
+                .onSuccess { resp -> npmSearchHits = resp.hits.map(PluginMarket::hitToListing) }
+                .onFailure { npmSearchHits = emptyList() }
+        } finally {
+            npmSearching = false
+        }
     }
 
     val mergedListings = remember(listingsRaw, npm) { PluginMarket.mergeListings(listingsRaw, npm) }
-    val allCatalog = remember(mergedListings, githubRepos) { PluginMarket.mergeCatalog(mergedListings, githubRepos) }
+    val allCatalog = remember(mergedListings, githubRepos) {
+        PluginMarket.mergeCuratedMobileFallbacks(PluginMarket.mergeCatalog(mergedListings, githubRepos))
+    }
     val installed = remember(installedRaw, npm) { PluginMarket.mergeEntries(installedRaw, npm) }
 
     val visibleCatalog = remember(allCatalog, showDesktopOptIn) {
@@ -358,9 +412,14 @@ fun PluginsScreen(
             item.npm?.publisher.orEmpty(), item.github?.owner.orEmpty(), item.github?.repo.orEmpty(),
         ).any { it.contains(query.trim(), ignoreCase = true) }
 
-    val proxyListings = remember(visibleCatalog, query) {
+    val proxyListings = remember(visibleCatalog, query, showDesktopOptIn) {
         visibleCatalog
-            .filter { PluginFilterPolicy.classifyListing(it) != MobilePluginTier.MIDDLEWARE }
+            .filter { item ->
+                val tier = PluginFilterPolicy.classifyListing(item)
+                tier == MobilePluginTier.PROVIDER_PROXY ||
+                    (showDesktopOptIn && tier == MobilePluginTier.DESKTOP_OR_AGENT &&
+                        !item.kind.equals("page", ignoreCase = true) && !item.kind.equals("panel", ignoreCase = true))
+            }
             .filter(::matches)
             .sortedWith(
                 compareByDescending<PluginListingItem> { it.npm?.weekly ?: 0L }
@@ -370,12 +429,24 @@ fun PluginsScreen(
                     .thenByDescending { PluginMarket.iconOf(it).isNotBlank() }
             )
     }
-    val middlewareListings = remember(visibleCatalog, query) {
+    val extensionListings = remember(visibleCatalog, query, extFilter, showDesktopOptIn) {
         visibleCatalog
-            .filter { PluginFilterPolicy.classifyListing(it) == MobilePluginTier.MIDDLEWARE }
+            .filter { item ->
+                val tier = PluginFilterPolicy.classifyListing(item)
+                val isAccountOrPage = tier == MobilePluginTier.ACCOUNT_AND_PAGE ||
+                    PluginFilterPolicy.isAccountManagementPlugin(item.`package`, item.kind) ||
+                    (showDesktopOptIn && (item.kind.equals("page", ignoreCase = true) || item.kind.equals("panel", ignoreCase = true)))
+                when (extFilter) {
+                    ExtensionSubFilter.ALL -> isAccountOrPage || tier == MobilePluginTier.MIDDLEWARE
+                    ExtensionSubFilter.ACCOUNT_PAGES -> isAccountOrPage
+                    ExtensionSubFilter.MIDDLEWARE -> tier == MobilePluginTier.MIDDLEWARE
+                }
+            }
             .filter(::matches)
             .sortedWith(
-                compareByDescending<PluginListingItem> { it.npm?.weekly ?: 0L }
+                compareByDescending<PluginListingItem> { PluginFilterPolicy.isAccountManagementPlugin(it.`package`, it.kind) }
+                    .thenByDescending { it.`package`.contains("sub2api", ignoreCase = true) || it.`package`.contains("warmup", ignoreCase = true) || it.`package`.contains("quota", ignoreCase = true) || it.`package`.contains("fleet", ignoreCase = true) }
+                    .thenByDescending { it.npm?.weekly ?: 0L }
                     .thenByDescending { it.community }
                     .thenByDescending { it.github?.stars ?: 0 }
             )
@@ -389,8 +460,13 @@ fun PluginsScreen(
                 .filter { PluginMarket.packageName(it.`package`).lowercase() !in knownPkgs }
                 .filter { hit ->
                     val tier = PluginFilterPolicy.classifyListing(hit)
-                    if (tab == PluginTab.MIDDLEWARE) tier == MobilePluginTier.MIDDLEWARE
-                    else tier != MobilePluginTier.MIDDLEWARE
+                    if (tab == PluginTab.EXTENSIONS) {
+                        tier == MobilePluginTier.MIDDLEWARE ||
+                            tier == MobilePluginTier.ACCOUNT_AND_PAGE ||
+                            PluginFilterPolicy.isAccountManagementPlugin(hit.`package`, hit.kind)
+                    } else {
+                        tier == MobilePluginTier.PROVIDER_PROXY || tier == MobilePluginTier.DESKTOP_OR_AGENT
+                    }
                 }
         }
     }
@@ -409,6 +485,13 @@ fun PluginsScreen(
                 (l.github?.`package`?.isNotBlank() == true && PluginMarket.samePluginSpec(l.github.`package`, entry.spec))
         }
 
+    fun pageFor(entry: PluginEntryItem): PluginPageItem? =
+        pluginPages.firstOrNull { pg ->
+            PluginMarket.samePluginSpec(pg.spec, entry.spec) ||
+                (entry.`package`.isNotBlank() && PluginMarket.samePluginSpec(pg.spec, entry.`package`)) ||
+                (pg.name.isNotBlank() && PluginMarket.samePluginSpec(pg.name, entry.spec))
+        }
+
     fun subsFor(entry: PluginEntryItem, listing: PluginListingItem? = listingFor(entry)): List<PluginSubItem> =
         PluginMarket.subsOf(entry, listing, pluginSubs)
 
@@ -424,9 +507,11 @@ fun PluginsScreen(
         val e = entryFor(listing)
         val tier = PluginFilterPolicy.classifyListing(listing)
         val subs = e?.let { subsFor(it, listing) }.orEmpty()
+        val pg = e?.takeIf { !it.off }?.let(::pageFor)
         return when {
             e != null && !e.off && subs.any { !it.signedIn } && !subs.any { it.signedIn } -> PluginAction.SIGN_IN
             e != null && PluginMarket.hasUpdate(e) -> PluginAction.UPDATE
+            e != null && pg != null -> PluginAction.OPEN_PAGE
             e != null -> PluginAction.INSTALLED
             tier == MobilePluginTier.PROVIDER_PROXY && !bunReady -> PluginAction.NEEDS_FULL
             else -> PluginAction.INSTALL
@@ -443,22 +528,22 @@ fun PluginsScreen(
         clearOptions: Boolean = false,
         okMsg: String? = null,
     ) {
+        val affectsCatalog = op == "add" || op == "remove" || op == "upgrade" || op == "off"
         scope.launch {
             busyKey = key
-            runCatching {
-                app.api.pluginOp(op, spec, off = off, seen = seen, options = options, clearOptions = clearOptions)
+            safeSuspendCatching {
+                app.catalogSync.runPluginMutation(affectsCatalog = affectsCatalog) {
+                    app.api.pluginOp(op, spec, off = off, seen = seen, options = options, clearOptions = clearOptions)
+                }
             }.onSuccess { resp ->
                 if (resp.held != null) {
                     heldWarning = resp.held
                 } else {
                     installedRaw = resp.plugins
-                    cache.installedPlugins = resp.plugins
                     if (okMsg != null) Toast.makeText(context, okMsg, Toast.LENGTH_SHORT).show()
-                    if (op == "add" || op == "remove" || op == "upgrade" || op == "off") {
-                        runCatching { app.api.getProviders() }.onSuccess {
-                            pluginSubs = it.plugins
-                            cache.pluginSubs = it.plugins
-                        }
+                    if (affectsCatalog) {
+                        pluginSubs = cache.pluginSubs
+                        pluginPages = cache.pluginPages
                         refreshTick++
                     }
                 }
@@ -489,6 +574,7 @@ fun PluginsScreen(
             PluginAction.INSTALL -> install(listing)
             PluginAction.UPDATE -> entryFor(listing)?.let(::upgrade)
             PluginAction.SIGN_IN -> entryFor(listing)?.let { signIn(it, listing) }
+            PluginAction.OPEN_PAGE -> entryFor(listing)?.let(::pageFor)?.let { openingPage = it }
             PluginAction.INSTALLED, PluginAction.NEEDS_FULL -> detail = PluginDetail(listing, entryFor(listing))
         }
     }
@@ -559,7 +645,7 @@ fun PluginsScreen(
                             val next = !chinaMirror
                             mirrorBusy = true
                             scope.launch {
-                                runCatching { app.api.setPluginMirror(next) }
+                                safeSuspendCatching { app.api.setPluginMirror(next) }
                                     .onSuccess {
                                         chinaMirror = it
                                         cache.chinaMirror = it
@@ -596,7 +682,7 @@ fun PluginsScreen(
                 }
 
                 IconButton(onClick = { refreshTick++ }, modifier = Modifier.size(34.dp)) {
-                    if (loading) CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(15.dp))
+                    if (loading) ExpressiveLoadingIndicator(color = c.accent, size = 19.dp)
                     else Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = c.fg2, modifier = Modifier.size(19.dp))
                 }
             },
@@ -619,13 +705,34 @@ fun PluginsScreen(
                 )
             }
 
-            if (tab == PluginTab.PROXIES || tab == PluginTab.MIDDLEWARE) {
+            if (tab == PluginTab.PROXIES || tab == PluginTab.EXTENSIONS) {
                 item(key = "search") {
                     PillSearchField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = if (tab == PluginTab.PROXIES) "搜索社区 / GitHub / npm 反代插件…" else "搜索中间件 / 请求钩子 / 隐私 / MCP 工具…",
+                        placeholder = if (tab == PluginTab.PROXIES) "搜索社区 / GitHub / npm 反代插件…" else "搜索账号池 / 配额预热 / 中间件 / MCP 工具…",
                     )
+                }
+            }
+
+            if (tab == PluginTab.EXTENSIONS) {
+                item(key = "ext-filter") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        ExtensionSubFilter.entries.forEach { f ->
+                            FilterChip(
+                                selected = extFilter == f,
+                                onClick = { extFilter = f },
+                                label = { Text(f.label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = c.accentSoft,
+                                    selectedLabelColor = c.accent,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -644,26 +751,33 @@ fun PluginsScreen(
                             if (loading || !hasLoaded) SkeletonCards(2)
                             else EmptyPluginsCard(
                                 title = "尚未安装扩展插件",
-                                body = "在「订阅反代」或「中间件」中安装所需插件，或点击右上角 + 输入 npm 包名 / GitHub 仓库。",
+                                body = "在「订阅反代」或「账号扩展」中安装所需插件，或点击右上角 + 输入 npm 包名 / GitHub 仓库。",
                             )
                         }
                     } else {
                         items(installed, key = { "e:" + it.spec }) { e ->
                             val listing = listingFor(e)
                             val matchedSubs = subsFor(e, listing)
+                            val page = if (!e.off) pageFor(e) else null
+                            val signedSub = matchedSubs.firstOrNull { it.signedIn }
                             InstalledPluginCard(
                                 entry = e,
                                 listing = listing,
                                 matchedSubs = matchedSubs,
+                                pluginPage = page,
                                 canSignIn = canSignIn(e, listing, matchedSubs),
                                 mcpToolsUrl = mcpToolsUrl,
                                 busy = busyKey != null && busyKey == e.spec,
                                 onToggle = { on -> runOp(e.spec, "off", e.spec, off = !on) },
                                 onSignIn = { signIn(e, listing) },
+                                onManageAccounts = if (signedSub != null && onOpenProvider != null) {
+                                    { onOpenProvider(signedSub.id) }
+                                } else null,
+                                onOpenPage = page?.let { pg -> { openingPage = pg } },
                                 onOptions = { optionsTarget = e },
                                 onToggleTools = { pluginPkg, nextOn ->
                                     scope.launch {
-                                        runCatching { app.api.setPluginToolsOn(pluginPkg, nextOn) }
+                                        safeSuspendCatching { app.api.setPluginToolsOn(pluginPkg, nextOn) }
                                             .onSuccess {
                                                 refreshTick++
                                                 Toast.makeText(
@@ -683,14 +797,14 @@ fun PluginsScreen(
                     }
                 }
 
-                PluginTab.PROXIES, PluginTab.MIDDLEWARE -> {
-                    val list = if (tab == PluginTab.PROXIES) proxyListings else middlewareListings
+                PluginTab.PROXIES, PluginTab.EXTENSIONS -> {
+                    val list = if (tab == PluginTab.PROXIES) proxyListings else extensionListings
                     if (list.isEmpty() && filteredNpmHits.isEmpty() && !npmSearching) {
                         item(key = "empty-" + tab.name) {
                             if ((loading || !hasLoaded) && allCatalog.isEmpty()) SkeletonCards(3)
                             else EmptyPluginsCard(
                                 title = if (query.isBlank()) "暂无可用插件" else "没有匹配的插件",
-                                body = if (tab == PluginTab.PROXIES) "社区与 GitHub 插件把订阅账号转为本机 /v1 接口。" else "中间件与工具插件在网关内处理请求、脱敏或提供 MCP 工具。",
+                                body = if (tab == PluginTab.PROXIES) "社区与 GitHub 插件把订阅账号转为本机 /v1 接口。" else "包含多账号管理、配额/预热看板页面、中间件与 MCP 工具插件。",
                             )
                         }
                     } else {
@@ -767,7 +881,9 @@ fun PluginsScreen(
                                 onToggle = { nextOn ->
                                     scope.launch {
                                         busyKey = "bi:${b.id}"
-                                        runCatching { app.api.setBuiltinPlugin(b.id, nextOn) }
+                                        safeSuspendCatching {
+                                            app.catalogSync.runMutation { app.api.setBuiltinPlugin(b.id, nextOn) }
+                                        }
                                             .onSuccess {
                                                 builtinsRaw = it
                                                 cache.builtinPlugins = it
@@ -789,11 +905,14 @@ fun PluginsScreen(
             ?: d.listing?.let { entryFor(it) }
         val liveListing = d.listing?.let { l -> allCatalog.firstOrNull { it.`package` == l.`package` } ?: l }
         val matchedSubs = liveEntry?.let { subsFor(it, liveListing) }.orEmpty()
+        val livePage = liveEntry?.takeIf { !it.off }?.let(::pageFor)
+        val signedSub = matchedSubs.firstOrNull { it.signedIn }
         PluginDetailSheet(
             app = app,
             listing = liveListing,
             entry = liveEntry,
             matchedSubs = matchedSubs,
+            pluginPage = livePage,
             canSignIn = liveEntry?.let { canSignIn(it, liveListing, matchedSubs) } == true,
             mcpToolsUrl = mcpToolsUrl,
             action = liveListing?.let { actionFor(it) },
@@ -803,15 +922,28 @@ fun PluginsScreen(
             onUpgrade = { liveEntry?.let(::upgrade) },
             onToggle = { on -> liveEntry?.let { runOp(it.spec, "off", it.spec, off = !on) } },
             onSignIn = { liveEntry?.let { detail = null; signIn(it, liveListing) } },
+            onManageAccounts = if (signedSub != null && onOpenProvider != null) {
+                {
+                    detail = null
+                    onOpenProvider(signedSub.id)
+                }
+            } else null,
+            onOpenPage = livePage?.let { pg ->
+                {
+                    detail = null
+                    openingPage = pg
+                }
+            },
             onOpenOptions = { liveEntry?.let { detail = null; optionsTarget = it } },
             onToggleProviderOption = { pid, optKey, nextOn ->
                 scope.launch {
-                    runCatching {
-                        app.api.setPluginProviderOption(pid, optKey, nextOn)
-                        app.api.getProviders()
+                    safeSuspendCatching {
+                        app.catalogSync.runProviderMutation {
+                            app.api.setPluginProviderOption(pid, optKey, nextOn)
+                            app.api.getProviders()
+                        }
                     }.onSuccess { resp ->
                         pluginSubs = resp.plugins
-                        cache.pluginSubs = resp.plugins
                     }.onFailure {
                         Toast.makeText(context, "保存开关失败: ${it.message}", Toast.LENGTH_SHORT).show()
                     }
@@ -819,7 +951,7 @@ fun PluginsScreen(
             },
             onToggleTools = { pluginPkg, nextOn ->
                 scope.launch {
-                    runCatching { app.api.setPluginToolsOn(pluginPkg, nextOn) }
+                    safeSuspendCatching { app.api.setPluginToolsOn(pluginPkg, nextOn) }
                         .onSuccess { refreshTick++ }
                         .onFailure { Toast.makeText(context, "操作失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                 }
@@ -908,6 +1040,14 @@ fun PluginsScreen(
                 refreshTick++
             },
             onDismiss = { signInTarget = null },
+        )
+    }
+
+    openingPage?.let { pg ->
+        PluginPageHostDialog(
+            app = app,
+            page = pg,
+            onDismiss = { openingPage = null },
         )
     }
 }
@@ -1065,6 +1205,7 @@ private fun ActionPill(action: PluginAction, busy: Boolean, onClick: () -> Unit)
     val (label, bg, fg) = when (action) {
         PluginAction.INSTALL -> Triple("安装", c.ink, c.onInk)
         PluginAction.SIGN_IN -> Triple("登录", c.accent, c.accentFg)
+        PluginAction.OPEN_PAGE -> Triple("打开", c.accent, c.accentFg)
         PluginAction.UPDATE -> Triple("更新", c.accent, c.accentFg)
         PluginAction.INSTALLED -> Triple("已装", c.greenSoft, c.green)
         PluginAction.NEEDS_FULL -> Triple("需 Full", c.amberSoft, c.amber)
@@ -1072,6 +1213,7 @@ private fun ActionPill(action: PluginAction, busy: Boolean, onClick: () -> Unit)
     val icon: ImageVector? = when (action) {
         PluginAction.INSTALL -> Icons.Outlined.Download
         PluginAction.SIGN_IN -> Icons.AutoMirrored.Outlined.Login
+        PluginAction.OPEN_PAGE -> Icons.AutoMirrored.Outlined.OpenInNew
         PluginAction.UPDATE -> Icons.Outlined.Upgrade
         PluginAction.INSTALLED -> Icons.Outlined.Check
         PluginAction.NEEDS_FULL -> null
@@ -1106,11 +1248,14 @@ private fun InstalledPluginCard(
     entry: PluginEntryItem,
     listing: PluginListingItem?,
     matchedSubs: List<PluginSubItem>,
+    pluginPage: PluginPageItem?,
     canSignIn: Boolean,
     mcpToolsUrl: String,
     busy: Boolean,
     onToggle: (Boolean) -> Unit,
     onSignIn: () -> Unit,
+    onManageAccounts: (() -> Unit)?,
+    onOpenPage: (() -> Unit)?,
     onOptions: () -> Unit,
     onToggleTools: (String, Boolean) -> Unit,
     onUpgrade: () -> Unit,
@@ -1260,20 +1405,39 @@ private fun InstalledPluginCard(
 
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            if (onOpenPage != null && pluginPage != null) {
+                SmallAction(
+                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                    label = "打开页面",
+                    tint = c.accent,
+                    enabled = !busy,
+                    onClick = onOpenPage,
+                )
+            }
             if (canSignIn) {
                 val anySignedIn = matchedSubs.any { it.signedIn }
                 val allSignedIn = matchedSubs.isNotEmpty() && matchedSubs.all { it.signedIn }
-                SmallAction(
-                    icon = Icons.AutoMirrored.Outlined.Login,
-                    label = when {
-                        allSignedIn -> "账号管理"
-                        anySignedIn && matchedSubs.size > 1 -> "登录其他"
-                        else -> "登录账号"
-                    },
-                    tint = if (allSignedIn) c.fg2 else c.accent,
-                    enabled = !busy,
-                    onClick = onSignIn,
-                )
+                if (anySignedIn && onManageAccounts != null) {
+                    SmallAction(
+                        icon = Icons.Outlined.ManageAccounts,
+                        label = "账号管理",
+                        tint = c.accent,
+                        enabled = !busy,
+                        onClick = onManageAccounts,
+                    )
+                } else {
+                    SmallAction(
+                        icon = Icons.AutoMirrored.Outlined.Login,
+                        label = when {
+                            allSignedIn -> "账号管理"
+                            anySignedIn && matchedSubs.size > 1 -> "登录其他"
+                            else -> "登录账号"
+                        },
+                        tint = if (allSignedIn) c.fg2 else c.accent,
+                        enabled = !busy,
+                        onClick = onSignIn,
+                    )
+                }
             }
             if (hasOptions) {
                 SmallAction(
@@ -1440,6 +1604,7 @@ private fun PluginDetailSheet(
     listing: PluginListingItem?,
     entry: PluginEntryItem?,
     matchedSubs: List<PluginSubItem>,
+    pluginPage: PluginPageItem?,
     canSignIn: Boolean,
     mcpToolsUrl: String,
     action: PluginAction?,
@@ -1449,6 +1614,8 @@ private fun PluginDetailSheet(
     onUpgrade: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onSignIn: () -> Unit,
+    onManageAccounts: (() -> Unit)?,
+    onOpenPage: (() -> Unit)?,
     onOpenOptions: () -> Unit,
     onToggleProviderOption: (String, String, Boolean) -> Unit,
     onToggleTools: (String, Boolean) -> Unit,
@@ -1476,10 +1643,13 @@ private fun PluginDetailSheet(
     LaunchedEffect(pkg, showReadme) {
         if (!showReadme || pkg.isBlank() || readmeText != null) return@LaunchedEffect
         readmeLoading = true
-        runCatching { app.api.getPluginPage(pkg, "zh-CN") }
-            .onSuccess { readmeText = it.readme.ifBlank { "（该插件未附带 README 文档）" } }
-            .onFailure { readmeText = "读取 README 失败：${it.message}" }
-        readmeLoading = false
+        try {
+            safeSuspendCatching { app.api.getPluginPage(pkg, "zh-CN") }
+                .onSuccess { readmeText = it.readme.ifBlank { "（该插件未附带 README 文档）" } }
+                .onFailure { readmeText = "读取 README 失败：${it.message}" }
+        } finally {
+            readmeLoading = false
+        }
     }
 
     ModalBottomSheet(
@@ -1664,12 +1834,37 @@ private fun PluginDetailSheet(
                 entry == null && action == PluginAction.NEEDS_FULL -> Unit
                 entry == null -> PrimaryButton("安装插件", Icons.Outlined.Download, enabled = !busy, onClick = onInstall)
                 PluginMarket.hasUpdate(entry) -> PrimaryButton("更新到 v${entry.latest}", Icons.Outlined.Upgrade, enabled = !busy, onClick = onUpgrade)
+                onOpenPage != null && pluginPage != null -> PrimaryButton(
+                    label = "打开「${pluginPage.titleZh()}」页面",
+                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                    enabled = !busy,
+                    onClick = onOpenPage,
+                )
+                canSignIn && onManageAccounts != null -> PrimaryButton(
+                    label = "打开账号与模型管理",
+                    icon = Icons.Outlined.ManageAccounts,
+                    enabled = !busy,
+                    onClick = onManageAccounts,
+                )
                 canSignIn -> PrimaryButton(
                     label = if (matchedSubs.isNotEmpty() && matchedSubs.all { it.signedIn }) "管理 / 重新登录订阅账号" else "登录订阅账号",
                     icon = Icons.AutoMirrored.Outlined.Login,
                     enabled = !busy,
                     onClick = onSignIn,
                 )
+            }
+
+            if (entry != null && canSignIn && onManageAccounts != null) {
+                OutlinedButton(
+                    onClick = onSignIn,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("添加 / 重新登录账号", fontSize = 13.sp, color = c.fg)
+                }
             }
 
             if (hasOptions) {
@@ -1956,6 +2151,10 @@ private fun CompatibilityNote(tier: MobilePluginTier?, bunReady: Boolean) {
         tier == MobilePluginTier.DESKTOP_OR_AGENT -> Triple(
             c.amberSoft, c.amber,
             "桌面 / Agent 系插件：服务桌面窗口或依赖桌面二进制 CLI，本机通常无法直接运行（连接远程电脑模式下可用）。",
+        )
+        tier == MobilePluginTier.ACCOUNT_AND_PAGE -> Triple(
+            c.accentSoft, c.accent,
+            "账号与扩展页面插件：在手机端沙箱视图内直接运行，支持多账号配额看板、窗口预热、计费映射与账号池巡检。",
         )
         tier == MobilePluginTier.MIDDLEWARE -> Triple(
             c.greenSoft, c.green,

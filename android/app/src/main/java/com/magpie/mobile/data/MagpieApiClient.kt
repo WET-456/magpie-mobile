@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -252,6 +253,127 @@ class MagpieApiClient(
             postText("/api/provider/test", buildJsonObject { put("id", id) }.toString())
         )
 
+    /** Sends a live connectivity test targeting a single model on provider [id]. */
+    suspend fun testProviderModel(id: String, modelId: String): ProviderTestResponse {
+        val payload = buildJsonObject {
+            put("id", id)
+            put("test", buildJsonArray { add(JsonPrimitive(modelId)) })
+        }
+        return json.decodeFromString(
+            ProviderTestResponse.serializer(),
+            postText("/api/provider/test", payload.toString()),
+        )
+    }
+
+    /**
+     * Full read-modify-write save for any provider (plugin, subscription, preset, or custom relay)
+     * preserving existing endpoints/metadata while applying model exposure picks, by-hand custom
+     * model IDs, per-model `modelPrefs`, `contexts`, `outputs`, `compacts`, and provider-level options.
+     */
+    suspend fun saveProviderConfig(
+        base: ProviderItem,
+        name: String = base.name,
+        displayName: String? = null,
+        apiKey: String = "",
+        chat: String = base.chat,
+        responses: String = base.responses,
+        anthropic: String = base.anthropic,
+        gemini: String = base.gemini,
+        modelsURL: String = base.modelsURL,
+        balanceURL: String = base.balanceURL,
+        models: List<String>? = null,
+        byHand: List<String>? = null,
+        noModels: Boolean? = null,
+        bestInFamily: Boolean? = null,
+        freeOnly: Boolean? = null,
+        listOff: Boolean? = null,
+        unlisted: Boolean = base.unlisted,
+        unredacted: Boolean = base.unredacted,
+        countFree: Boolean = base.countFree,
+        proxy: String? = null,
+        priceRate: Double? = null,
+        maxConcurrency: Int? = null,
+        clearMaxConcurrency: Boolean = false,
+        maxRPM: Int? = null,
+        firstToken: Int? = null,
+        replayReasoning: Boolean? = null,
+        passErrors: Boolean? = null,
+        streamOff: Boolean? = null,
+        streamOnly: Boolean? = null,
+        http1: Boolean? = null,
+        insecureTLS: Boolean? = null,
+        contexts: Map<String, Int>? = null,
+        outputs: Map<String, Int>? = null,
+        compacts: Map<String, Int>? = null,
+        modelPrefs: Map<String, JsonObject>? = null,
+    ): ProvidersResponse {
+        val payload = buildJsonObject {
+            put("id", base.id)
+            put("name", name.ifBlank { base.name.ifBlank { base.id } })
+            if (base.preset.isNotBlank()) put("preset", base.preset)
+            if (base.icon.isNotBlank()) put("icon", base.icon)
+            if (apiKey.isNotBlank()) put("key", apiKey.trim())
+            if (chat.isNotBlank()) put("chat", chat.trim())
+            if (responses.isNotBlank()) put("responses", responses.trim())
+            if (anthropic.isNotBlank()) put("anthropic", anthropic.trim())
+            if (gemini.isNotBlank()) put("gemini", gemini.trim())
+            if (modelsURL.isNotBlank()) put("modelsURL", modelsURL.trim())
+            if (balanceURL.isNotBlank()) put("balanceURL", balanceURL.trim())
+            if (base.headers.isNotEmpty()) {
+                put("headers", buildJsonObject { base.headers.forEach { (k, v) -> put(k, v) } })
+            }
+            put("unlisted", unlisted)
+            put("unredacted", unredacted)
+            put("countFree", countFree)
+            put("searches", base.searches)
+            val chosenModels = models ?: base.chosen
+            if (chosenModels.isNotEmpty()) {
+                put("models", buildJsonArray { chosenModels.forEach { add(JsonPrimitive(it)) } })
+            } else {
+                put("models", buildJsonArray {})
+            }
+            if (byHand != null) {
+                put("byHand", buildJsonArray { byHand.forEach { add(JsonPrimitive(it)) } })
+            }
+            displayName?.let { put("displayName", it.trim()) }
+            noModels?.let { put("noModels", it) }
+            bestInFamily?.let { put("bestInFamily", it) }
+            freeOnly?.let { put("freeOnly", it) }
+            listOff?.let { put("listOff", it) }
+            proxy?.let { put("proxy", it.trim()) }
+            priceRate?.let { put("priceRate", it) }
+            if (clearMaxConcurrency) {
+                put("maxConcurrency", JsonNull)
+            } else if (maxConcurrency != null) {
+                put("maxConcurrency", maxConcurrency)
+            }
+            maxRPM?.let { put("maxRPM", it) }
+            firstToken?.let { put("firstToken", it) }
+            replayReasoning?.let { put("replayReasoning", it) }
+            passErrors?.let { put("passErrors", it) }
+            streamOff?.let { put("streamOff", it) }
+            streamOnly?.let { put("streamOnly", it) }
+            http1?.let { put("http1", it) }
+            insecureTLS?.let { put("insecureTLS", it) }
+            contexts?.let { map ->
+                put("contexts", buildJsonObject { map.forEach { (k, v) -> if (v > 0) put(k, v) } })
+            }
+            outputs?.let { map ->
+                put("outputs", buildJsonObject { map.forEach { (k, v) -> if (v > 0) put(k, v) } })
+            }
+            compacts?.let { map ->
+                put("compacts", buildJsonObject { map.forEach { (k, v) -> if (v > 0) put(k, v) } })
+            }
+            if (!modelPrefs.isNullOrEmpty()) {
+                put("modelPrefs", buildJsonObject { modelPrefs.forEach { (k, v) -> put(k, v) } })
+            }
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/save", payload.toString()),
+        )
+    }
+
     suspend fun checkProviderBalance(id: String): ProviderBalanceResponse =
         json.decodeFromString(
             ProviderBalanceResponse.serializer(),
@@ -262,6 +384,137 @@ class MagpieApiClient(
         json.decodeFromString(
             ProviderModelsResponse.serializer(),
             postText("/api/provider/models", buildJsonObject { put("id", id) }.toString())
+        )
+
+    // ---- Multi-account & multi-key management (/api/login/*, /api/keys/*, /api/provider/account*, check-in) ----
+
+    suspend fun getLoginUsage(agent: String): List<SubscriptionQuotaItem> =
+        json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
+            getText("/api/login/usage?agent=${URLEncoder.encode(agent, "UTF-8")}"),
+        )
+
+    suspend fun refreshAccountQuota(providerId: String, user: String = ""): List<SubscriptionQuotaItem> {
+        val qs = buildString {
+            append("?id=").append(URLEncoder.encode(providerId, "UTF-8"))
+            if (user.isNotBlank()) append("&user=").append(URLEncoder.encode(user, "UTF-8"))
+        }
+        return json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
+            getText("/api/usage/quotas/refresh$qs"),
+        )
+    }
+
+    suspend fun loginAction(
+        action: String,
+        agent: String,
+        user: String,
+        first: Boolean = false,
+        hours: Double = 0.0,
+    ): ProvidersResponse {
+        val body = buildJsonObject {
+            put("agent", agent)
+            put("user", user)
+            if (first) put("first", true)
+            if (hours > 0.0) put("hours", hours)
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/login/$action", body.toString()),
+        )
+    }
+
+    suspend fun setAccountName(providerId: String, account: String, alias: String): ProvidersResponse {
+        val body = buildJsonObject {
+            put("id", providerId)
+            put("account", account)
+            put("alias", alias.trim())
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/accountname", body.toString()),
+        )
+    }
+
+    suspend fun setAccountConcurrency(providerId: String, account: String, limit: Int): ProvidersResponse {
+        val body = buildJsonObject {
+            put("id", providerId)
+            put("account", account)
+            put("limit", limit.coerceAtLeast(0))
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/accountconcurrency", body.toString()),
+        )
+    }
+
+    suspend fun setAccountCap(providerId: String, account: String, capPercent: Double): ProvidersResponse {
+        val body = buildJsonObject {
+            put("id", providerId)
+            put("account", account)
+            put("cap", capPercent.coerceIn(0.0, 100.0))
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/accountcap", body.toString()),
+        )
+    }
+
+    suspend fun setProviderRouting(providerId: String, routing: String): ProvidersResponse {
+        val body = buildJsonObject {
+            put("id", providerId)
+            put("routing", routing)
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/provider/route", body.toString()),
+        )
+    }
+
+    suspend fun checkinAccount(by: String, key: String): CheckinResultItem {
+        val body = buildJsonObject {
+            put("by", by)
+            put("key", key)
+        }
+        return json.decodeFromString(
+            CheckinResultItem.serializer(),
+            postText("/api/usage/checkin-account", body.toString()),
+        )
+    }
+
+    suspend fun checkinRelay(providerId: String): List<CheckinResultItem> {
+        val body = buildJsonObject { put("provider", providerId) }
+        return json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(CheckinResultItem.serializer()),
+            postText("/api/usage/relay-checkin", body.toString()),
+        )
+    }
+
+    suspend fun keysAction(
+        action: String,
+        providerId: String,
+        ref: String = "",
+        name: String = "",
+        key: String = "",
+        protocol: String = "",
+    ): ProvidersResponse {
+        val body = buildJsonObject {
+            put("id", providerId)
+            if (ref.isNotBlank()) put("ref", ref)
+            if (name.isNotBlank()) put("name", name.trim())
+            if (key.isNotBlank()) put("key", key.trim())
+            if (protocol.isNotBlank()) put("protocol", protocol)
+        }
+        return json.decodeFromString(
+            ProvidersResponse.serializer(),
+            postText("/api/keys/$action", body.toString()),
+        )
+    }
+
+    suspend fun getPluginPages(): List<PluginPageItem> =
+        json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(PluginPageItem.serializer()),
+            getText("/api/plugin-pages"),
         )
 
     // ---- /api/signin ----
@@ -319,7 +572,7 @@ class MagpieApiClient(
     // ---- /api/gateway/trace & /history & /route ----
 
     suspend fun getTrace(after: Long = 0): TraceResponse =
-        json.decodeFromString(TraceResponse.serializer(), getText("/api/gateway/trace?after=$after&wait=0"))
+        json.decodeFromString(TraceResponse.serializer(), getText("/api/gateway/trace?after=$after"))
 
     suspend fun getRouteHistory(day: String? = null): RouteHistoryResponse {
         val qs = if (day.isNullOrBlank()) "" else "?day=${URLEncoder.encode(day, "UTF-8")}"
@@ -752,6 +1005,8 @@ class MagpieApiClient(
             val req = Request.Builder()
                 .url("$base/v1/models")
                 .header("Authorization", "Bearer ${apiKey.ifBlank { "magpie" }}")
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Pragma", "no-cache")
                 .get()
                 .build()
             runCatching {

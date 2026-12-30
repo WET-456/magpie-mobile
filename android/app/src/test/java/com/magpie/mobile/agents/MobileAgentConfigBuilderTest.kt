@@ -25,6 +25,10 @@ class MobileAgentConfigBuilderTest {
         assertTrue(yaml.contains("dsh-magpie-connect"))
         assertTrue(yaml.contains("baseUrl: http://127.0.0.1:3425/v1"))
         assertTrue(yaml.contains("apiKey: mgp_test_123"))
+        assertTrue(yaml.contains("refreshSeconds: 30"))
+        assertTrue(yaml.contains("timeoutMs: 1800000"))
+        assertTrue(yaml.contains("firstEventTimeoutMs: 300000"))
+        assertTrue(yaml.contains("idleTimeoutMs: 180000"))
         assertTrue(yaml.contains("searchMode: 'mcp'"))
 
         val links = MobileAgentConfigBuilder.deepLinksFor("dsh-go", "http://127.0.0.1:3425", "mgp_test_123")
@@ -140,5 +144,106 @@ class MobileAgentConfigBuilderTest {
             protocol = AgentProtocol.GEMINI,
         )
         assertEquals("http://127.0.0.1:3425/v1beta", gemini.first { it.label == "Base URL" }.value)
+    }
+
+    @Test
+    fun kelivoAllProtocolsPayloadGeneratesThreeValidV1Lines() {
+        val payload = MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(
+            gatewayUrl = "http://127.0.0.1:3425/",
+            apiKey = "mgp_kl_all",
+        )
+        val lines = payload.lines().filter { it.isNotBlank() }
+        assertEquals(3, lines.size)
+        val decoded = lines.map { line ->
+            assertTrue(line.startsWith("ai-provider:v1:"))
+            String(Base64.getDecoder().decode(line.removePrefix("ai-provider:v1:")), StandardCharsets.UTF_8)
+        }
+        assertTrue(decoded[0].contains("\"type\":\"openai\"") && decoded[0].contains("\"baseUrl\":\"http://127.0.0.1:3425/v1\""))
+        assertTrue(decoded[1].contains("\"type\":\"claude\"") && decoded[1].contains("\"apiKey\":\"mgp_kl_all\""))
+        assertTrue(decoded[2].contains("\"type\":\"google\"") && decoded[2].contains("\"baseUrl\":\"http://127.0.0.1:3425/v1beta\""))
+    }
+
+    @Test
+    fun mergeCordisPatchYamlInsertsAndIdempotentlyUpdatesPreservingOtherPlugins() {
+        val initial = MobileAgentConfigBuilder.mergeCordisPatchYaml("", "http://127.0.0.1:3425", "mgp_v1")
+        assertTrue(initial.contains("- id: dsh-magpie-connect"))
+        assertTrue(initial.contains("apiKey: mgp_v1"))
+        assertTrue(initial.contains("refreshSeconds: 30"))
+
+        val withOther = """
+            - id: custom-search
+              name: 'custom-search'
+              config:
+                enabled: true
+        """.trimIndent() + "\n"
+        val appended = MobileAgentConfigBuilder.mergeCordisPatchYaml(withOther, "http://127.0.0.1:3425", "mgp_v1")
+        assertTrue(appended.contains("- id: custom-search"))
+        assertTrue(appended.contains("- id: dsh-magpie-connect"))
+
+        val updated = MobileAgentConfigBuilder.mergeCordisPatchYaml(appended, "http://192.168.1.9:3425/", "mgp_v2")
+        assertTrue(updated.contains("- id: custom-search"))
+        assertTrue(updated.contains("baseUrl: http://192.168.1.9:3425/v1"))
+        assertTrue(updated.contains("apiKey: mgp_v2"))
+        assertEquals(1, Regex("- id: dsh-magpie-connect").findAll(updated).count())
+    }
+
+    @Test
+    fun mergeOpenClawJsonPreservesExistingProvidersAndChannels() {
+        val existing = """
+            {
+              "channels": { "telegram": { "enabled": true } },
+              "models": {
+                "providers": {
+                  "local": { "baseUrl": "http://127.0.0.1:11434/v1" }
+                }
+              }
+            }
+        """.trimIndent()
+        val merged = MobileAgentConfigBuilder.mergeOpenClawJson(
+            existingJson = existing,
+            gatewayUrl = "http://127.0.0.1:3425/",
+            apiKey = "mgp_botdrop",
+            model = "deepseek/deepseek-chat",
+            protocol = AgentProtocol.ANTHROPIC,
+            exposedModels = listOf("deepseek/deepseek-chat", "openai/gpt-4o"),
+        )
+        assertTrue(merged.contains("\"telegram\""))
+        assertTrue(merged.contains("\"local\""))
+        assertTrue(merged.contains("\"mode\": \"merge\""))
+        assertTrue(merged.contains("\"primary\": \"magpie/deepseek/deepseek-chat\""))
+        assertTrue(merged.contains("\"api\": \"anthropic-messages\""))
+        assertTrue(merged.contains("\"baseUrl\": \"http://127.0.0.1:3425\""))
+        assertTrue(merged.contains("\"apiKey\": \"mgp_botdrop\""))
+        assertTrue(merged.contains("\"openai/gpt-4o\""))
+    }
+
+    @Test
+    fun buildTermuxAutoFilesAndPosixWriteScriptNormalizeAndRejectTraversal() {
+        val fromGateway = MobileAgentConfigBuilder.buildTermuxAutoFiles(
+            sub = TermuxSubAgent.CLAUDE,
+            gatewayUrl = "http://127.0.0.1:3425",
+            apiKey = "mgp_t",
+            gatewayFiles = mapOf("~/.claude/settings.json" to """{"ok":true}"""),
+        )
+        assertEquals(mapOf(".claude/settings.json" to """{"ok":true}"""), fromGateway)
+
+        val fallback = MobileAgentConfigBuilder.buildTermuxAutoFiles(
+            sub = TermuxSubAgent.CLAUDE,
+            gatewayUrl = "http://127.0.0.1:3425/",
+            apiKey = "mgp_t",
+            model = "claude/sonnet",
+        )
+        assertTrue(fallback.containsKey(".claude/settings.json"))
+        assertTrue(fallback.getValue(".claude/settings.json").contains("ANTHROPIC_API_KEY"))
+
+        val script = MobileAgentConfigBuilder.buildPosixFilesWriteScript(
+            mapOf(
+                ".claude/settings.json" to """{"ok":true}""",
+                "../escape.txt" to "bad",
+            ),
+        )
+        assertTrue(script.contains("mkdir -p \"\$HOME/.claude\""))
+        assertTrue(script.contains("base64 -d > \"\$HOME/.claude/settings.json\""))
+        assertTrue(!script.contains("escape.txt"))
     }
 }

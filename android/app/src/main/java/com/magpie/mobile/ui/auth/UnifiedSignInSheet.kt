@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.PluginEntryItem
 import com.magpie.mobile.data.PluginListingItem
 import com.magpie.mobile.data.PluginSignInPrompt
@@ -171,7 +172,7 @@ fun UnifiedSignInSheet(
         scope.launch {
             busy = true
             errorMsg = null
-            runCatching { app.api.startSignIn(id) }
+            safeSuspendCatching { app.api.startSignIn(id) }
                 .onSuccess { st -> signInState = st }
                 .onFailure { errorMsg = it.message ?: "发起登录失败" }
             busy = false
@@ -185,19 +186,30 @@ fun UnifiedSignInSheet(
         activePrompt = null
         askKeyMode = false
         val methodMeta = sub.methods.getOrNull(methodIdx)
-        runCatching {
+        safeSuspendCatching {
             app.api.promptPluginSignIn(sub.pid, methodIdx, inputs)
         }.onSuccess { resp ->
             if (resp.error.isNotBlank()) {
                 errorMsg = resp.error
             } else if (resp.prompt != null) {
                 promptInputs = resp.inputs
-                activePrompt = resp.prompt
-                promptValue = ""
+                val prompt = resp.prompt
+                if (prompt.type == "select" && prompt.options.isNotEmpty()) {
+                    val mobileOpts = MobileSignInFilter.filterPromptOptions(prompt.options)
+                    if (mobileOpts.isEmpty()) {
+                        errorMsg = "该登录分支仅支持读取桌面客户端或本地浏览器登录态，手机端无法使用，请返回选择其他方式（如网页登录或 API Key）。"
+                    } else {
+                        activePrompt = prompt.copy(options = mobileOpts)
+                        promptValue = ""
+                    }
+                } else {
+                    activePrompt = prompt
+                    promptValue = ""
+                }
             } else if (methodMeta?.type.equals("api", ignoreCase = true)) {
                 promptInputs = resp.inputs
                 if (methodMeta?.keyless == true || methodMeta?.keyAsked == true) {
-                    runCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs, "") }
+                    safeSuspendCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs, "") }
                         .onSuccess {
                             Toast.makeText(context, "已登录 $label", Toast.LENGTH_SHORT).show()
                             onDone()
@@ -208,7 +220,7 @@ fun UnifiedSignInSheet(
                 }
             } else {
                 promptInputs = resp.inputs
-                runCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs) }
+                safeSuspendCatching { app.api.startPluginSignIn(sub.pid, methodIdx, resp.inputs) }
                     .onSuccess { st ->
                         signInState = st
                         if (st.state == "done") {
@@ -236,13 +248,18 @@ fun UnifiedSignInSheet(
         askKeyMode = false
         signInState = null
         errorMsg = null
-        if (sub.methods.isEmpty()) {
-            errorMsg = "该插件没有提供可用的登录方式（可能无需登录或尚未加载完成）"
+        val mobileMethods = MobileSignInFilter.filterMethods(sub.methods)
+        if (mobileMethods.isEmpty()) {
+            errorMsg = if (sub.methods.isEmpty()) {
+                "该插件没有提供可用的登录方式（可能无需登录或尚未加载完成）"
+            } else {
+                "该插件目前仅支持读取电脑桌面客户端或本地浏览器登录态，手机端无法提供对应环境。"
+            }
             return
         }
-        if (sub.methods.size == 1) {
-            pickedMethod = 0
-            advancePluginMethodSuspend(sub, 0, emptyMap())
+        if (mobileMethods.size == 1) {
+            pickedMethod = mobileMethods[0].originalIndex
+            advancePluginMethodSuspend(sub, mobileMethods[0].originalIndex, emptyMap())
         }
     }
 
@@ -255,8 +272,8 @@ fun UnifiedSignInSheet(
                 if (sub.methods.isEmpty() || sub.pid.isBlank()) {
                     warmingUp = true
                     for (attempt in 0 until 8) {
-                        runCatching { app.api.getPlugins() }
-                        val fresh = runCatching { app.api.getProviders().plugins }.getOrDefault(emptyList())
+                        safeSuspendCatching { app.api.getPlugins() }
+                        val fresh = safeSuspendCatching { app.api.getProviders().plugins }.getOrDefault(emptyList())
                         val matched = fresh.firstOrNull {
                             (sub.pid.isNotBlank() && it.pid.equals(sub.pid, ignoreCase = true)) ||
                                 (sub.name.isNotBlank() && it.name.equals(sub.name, ignoreCase = true)) ||
@@ -279,12 +296,12 @@ fun UnifiedSignInSheet(
                     warmingUp = true
                     var latestErr = ""
                     for (attempt in 0 until 10) {
-                        val plResp = runCatching { app.api.getPlugins() }.getOrNull()
+                        val plResp = safeSuspendCatching { app.api.getPlugins() }.getOrNull()
                         val liveEntry = plResp?.plugins?.firstOrNull {
                             it.spec == target.entry.spec || PluginMarket.samePluginSpec(it.spec, target.entry.spec)
                         } ?: target.entry
                         if (liveEntry.error.isNotBlank()) latestErr = liveEntry.error
-                        val provResp = runCatching { app.api.getProviders() }.getOrNull()
+                        val provResp = safeSuspendCatching { app.api.getProviders() }.getOrNull()
                         val found = PluginMarket.subsOf(liveEntry, target.listing, provResp?.plugins.orEmpty())
                             .filter { it.pid.isNotBlank() }
                         if (found.isNotEmpty()) {
@@ -325,7 +342,7 @@ fun UnifiedSignInSheet(
                 else -> 2_000L
             }
             delay(waitMs)
-            val polled = runCatching { app.api.pollSignIn(st.id) }.getOrNull() ?: continue
+            val polled = safeSuspendCatching { app.api.pollSignIn(st.id) }.getOrNull() ?: continue
             signInState = polled
             if (polled.state == "done") {
                 Toast.makeText(context, "登录成功：${polled.user.ifBlank { displayName }}", Toast.LENGTH_SHORT).show()
@@ -490,11 +507,14 @@ fun UnifiedSignInSheet(
 
             val activeSub = chosenSub
 
-            // Step 1: Multi-method chooser for the selected subscription
-            if (activeSub != null && pickedMethod < 0 && activeSub.methods.size > 1) {
+            // Step 1: Multi-method chooser for the selected subscription (desktop-only local client/browser readers filtered out!)
+            val mobileMethods = remember(activeSub?.pid, activeSub?.methods) {
+                activeSub?.let { MobileSignInFilter.filterMethods(it.methods) }.orEmpty()
+            }
+            if (activeSub != null && pickedMethod < 0 && mobileMethods.size > 1) {
                 Text("选择登录方式", color = c.muted, fontSize = 13.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    activeSub.methods.forEachIndexed { idx, method ->
+                    mobileMethods.forEach { (origIdx, method) ->
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = c.card2,
@@ -502,8 +522,8 @@ fun UnifiedSignInSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable {
-                                    pickedMethod = idx
-                                    advancePluginMethod(activeSub, idx, emptyMap())
+                                    pickedMethod = origIdx
+                                    advancePluginMethod(activeSub, origIdx, emptyMap())
                                 },
                         ) {
                             Row(
@@ -520,8 +540,8 @@ fun UnifiedSignInSheet(
                                     Text(
                                         text = when {
                                             method.keyless -> "免填密钥 · 一键启用公共或内置凭证"
-                                            method.type == "api" -> "支持内置桌面 UA 浏览器提取 Cookie 或直接粘贴"
-                                            else -> "支持桌面 UA 内置浏览器与系统浏览器"
+                                            method.type == "api" -> "支持内置桌面 UA 浏览器登录获取或直接粘贴"
+                                            else -> "支持内置桌面 UA 浏览器与系统浏览器登录"
                                         },
                                         color = c.muted,
                                         fontSize = 12.sp,

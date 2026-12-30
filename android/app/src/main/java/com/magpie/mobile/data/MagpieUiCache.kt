@@ -1,14 +1,16 @@
 package com.magpie.mobile.data
 
+import android.graphics.Bitmap
 import com.magpie.mobile.agents.DetectedMobileAgent
 import com.magpie.mobile.ui.components.ModelPickOption
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * In-memory snapshot cache shared across top-level tabs and sub-pages inside [MagpieApplication].
  *
- * Eliminates tab-switch white/empty-state flicker: every screen hydrates frame 1 immediately from
- * the last known snapshot and refreshes silently in the background without flashing placeholder
- * empty cards.
+ * Pre-populated during the launch entrance animation by [com.magpie.mobile.core.AppPreloader],
+ * eliminating tab-switch white/empty-state flicker and main-thread icon decoding stalls so every
+ * screen hydrates on Frame 1.
  */
 class MagpieUiCache {
     // AgentsScreen
@@ -17,6 +19,7 @@ class MagpieUiCache {
     @Volatile var modelOptions: List<ModelPickOption> = emptyList()
     @Volatile var servedModels: Int = 0
     @Volatile var recentAgents: Set<String> = emptySet()
+    val agentLauncherBitmaps: MutableMap<String, Bitmap> = ConcurrentHashMap()
 
     // ProvidersScreen
     @Volatile var providersLoaded: Boolean = false
@@ -38,6 +41,7 @@ class MagpieUiCache {
     @Volatile var pluginListings: List<PluginListingItem> = emptyList()
     @Volatile var githubRepos: List<PluginGithubRepo> = emptyList()
     @Volatile var builtinPlugins: List<BuiltinPluginItem> = emptyList()
+    @Volatile var pluginPages: List<PluginPageItem> = emptyList()
     @Volatile var pluginNpm: Map<String, PluginNpmMeta> = emptyMap()
     @Volatile var bunReady: Boolean = false
     @Volatile var bunVersion: String = ""
@@ -50,9 +54,11 @@ class MagpieUiCache {
     @Volatile var routingGroups: List<RoutingGroupItem> = emptyList()
     @Volatile var groupModelRefs: List<GroupModelRef> = emptyList()
 
-    // MaskingScreen & SettingsScreen
+    // MaskingScreen, GatewayLanScreen & SettingsScreen
     @Volatile var maskingLoaded: Boolean = false
     @Volatile var maskingSummary: MaskingSummaryResponse? = null
     @Volatile var maskingOff: Boolean = false
+    @Volatile var settingsSummary: SettingsSummary? = null
+    @Volatile var callerKeys: List<CallerKeyItem> = emptyList()
     @Volatile var davSync: DavSyncView? = null
 }

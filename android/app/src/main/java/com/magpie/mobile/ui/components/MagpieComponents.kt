@@ -10,36 +10,40 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.border
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.core.graphics.drawable.toBitmap
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,15 +51,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwitchColors
@@ -78,11 +87,16 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,8 +104,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.graphics.drawable.toBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.plugins.QuotaMeterModel
 import com.magpie.mobile.plugins.QuotaPaceKind
 import com.magpie.mobile.ui.theme.MagpieMono
@@ -100,7 +116,9 @@ import com.magpie.mobile.ui.theme.MagpieTheme
 fun copyToClipboard(context: Context, label: String, text: String, toast: String = "已复制") {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+    if (toast.isNotBlank()) {
+        Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+    }
 }
 
 /**
@@ -155,7 +173,24 @@ fun ScreenHeader(
 }
 
 /**
- * T3 Code Mobile / Orca Mobile borderless rounded white card surface on soft gray canvas.
+ * Google Material 3 Expressive morphing shape LoadingIndicator.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ExpressiveLoadingIndicator(
+    modifier: Modifier = Modifier,
+    color: Color = MagpieTheme.colors.accent,
+    size: Dp = 36.dp,
+) {
+    LoadingIndicator(
+        modifier = modifier.size(size),
+        color = color,
+    )
+}
+
+/**
+ * T3 Code Mobile / Orca Mobile borderless rounded white card surface on soft gray canvas,
+ * enhanced with Material 3 Expressive tactile press-scale spring when interactive.
  */
 @Composable
 fun MagpieCard(
@@ -166,11 +201,32 @@ fun MagpieCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (onClick != null && pressed) 0.982f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 900f),
+        label = "card-press-scale",
+    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(
-                if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier
+                if (onClick != null) {
+                    Modifier
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = LocalIndication.current,
+                            onClick = onClick,
+                        )
+                } else {
+                    Modifier
+                }
             ),
         shape = shape,
         color = backgroundColor,
@@ -350,7 +406,8 @@ fun PillBadge(
 }
 
 /**
- * T3 Code Mobile full-pill segmented control (soft gray pill track + pure white active pill, zero border).
+ * T3 Code Mobile full-pill segmented control enhanced with Material 3 Expressive
+ * spring-gliding thumb pill and zero touch-darken overlay.
  */
 @Composable
 fun <T> SegmentedControl(
@@ -360,39 +417,77 @@ fun <T> SegmentedControl(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
+    if (options.isEmpty()) return
     val c = MagpieTheme.colors
+    val view = LocalView.current
     val pad = if (compact) 3.dp else 4.dp
-    val vPad = if (compact) 6.dp else 9.dp
+    val trackHeight = if (compact) 34.dp else 40.dp
     val fontSize = if (compact) 12.5.sp else 13.5.sp
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
 
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .clip(CircleShape)
             .background(c.segTrack)
-            .padding(pad),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(pad)
+            .height(trackHeight),
     ) {
-        options.forEach { (value, label) ->
-            val isOn = value == selected
-            val interaction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(if (isOn) c.segThumb else Color.Transparent)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
-                    .padding(vertical = vPad, horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (isOn) c.fg else c.muted,
-                    fontSize = fontSize,
-                    fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        val segWidth = maxWidth / options.size
+        val thumbOffset by animateDpAsState(
+            targetValue = segWidth * selectedIndex,
+            animationSpec = spring(
+                dampingRatio = 0.74f,
+                stiffness = 620f,
+            ),
+            label = "seg-thumb-offset",
+        )
+
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segWidth)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(c.segThumb),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { (value, label) ->
+                val isOn = value == selected
+                val interaction = remember { MutableInteractionSource() }
+                val textColor by animateColorAsState(
+                    targetValue = if (isOn) c.fg else c.muted,
+                    animationSpec = tween(durationMillis = 120),
+                    label = "seg-label-color",
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            if (!isOn) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onSelect(value)
+                            }
+                        }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = fontSize,
+                        fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -400,8 +495,9 @@ fun <T> SegmentedControl(
 
 /**
  * Authentic mobile Agent app icon:
- * 1. If the app is installed on this phone, renders its real Android launcher icon via PackageManager.
- * 2. Otherwise renders the bundled official app icon (`R.drawable.ic_agent_*`).
+ * 1. Reads pre-decoded launcher bitmap from [com.magpie.mobile.data.MagpieUiCache.agentLauncherBitmaps]
+ *    (populated off-main-thread by AppPreloader) to guarantee zero frame drops on Frame 1.
+ * 2. Falls back to PackageManager or bundled official artwork (`R.drawable.ic_agent_*`).
  * 3. For `Custom Agent` (no single app), renders a crisp tinted hub tile.
  */
 @Composable
@@ -409,25 +505,30 @@ fun MobileAgentIcon(
     @DrawableRes iconRes: Int,
     installedPackage: String?,
     accent: Color,
-    size: Dp = 40.dp,
+    size: Dp = 38.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = MagpieTheme.colors
     val context = LocalContext.current
-    val shape = RoundedCornerShape((size.value * 0.26f).dp)
+    val shape = RoundedCornerShape((size.value * 0.29f).dp)
     val installedBitmap = remember(installedPackage) {
         if (installedPackage.isNullOrBlank()) null
-        else runCatching {
-            context.packageManager.getApplicationIcon(installedPackage).toBitmap(width = 160, height = 160)
-        }.getOrNull()
+        else {
+            val cache = (context.applicationContext as? MagpieApplication)?.uiCache?.agentLauncherBitmaps
+            cache?.get(installedPackage) ?: runCatching {
+                context.packageManager.getApplicationIcon(installedPackage)
+                    .toBitmap(width = 160, height = 160)
+                    .also { cache?.put(installedPackage, it) }
+            }.getOrNull()
+        }
     }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(if (iconRes == 0 && installedBitmap == null) accent.copy(alpha = 0.14f) else c.pill)
-            .border(0.6.dp, c.line.copy(alpha = if (c.isDark) 0.5f else 0.75f), shape),
+            .background(if (iconRes == 0 && installedBitmap == null) accent.copy(alpha = 0.12f) else c.card)
+            .border(0.5.dp, c.line.copy(alpha = if (c.isDark) 0.42f else 0.48f), shape),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -435,19 +536,23 @@ fun MobileAgentIcon(
                 bitmap = installedBitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(size),
+                modifier = Modifier
+                    .size(size)
+                    .clip(shape),
             )
             iconRes != 0 -> Image(
                 painter = painterResource(id = iconRes),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(size),
+                modifier = Modifier
+                    .size(size)
+                    .clip(shape),
             )
             else -> Icon(
                 imageVector = Icons.Outlined.Hub,
                 contentDescription = null,
                 tint = accent,
-                modifier = Modifier.size(size * 0.52f),
+                modifier = Modifier.size(size * 0.48f),
             )
         }
     }
@@ -534,7 +639,12 @@ fun T3QuotaBarRow(
 
         if (!meter.isTextOnly) {
             Spacer(Modifier.height(8.dp))
-            val fillFrac = (meter.remainingPercent / 100.0).toFloat().coerceIn(0f, 1f)
+            val targetFill = (meter.remainingPercent / 100.0).toFloat().coerceIn(0f, 1f)
+            val fillFrac by animateFloatAsState(
+                targetValue = targetFill,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
+                label = "quota-fill-frac",
+            )
             val tickFrac = meter.remainingTimePercent?.let { (it / 100.0).toFloat().coerceIn(0.02f, 0.98f) }
             val fillColor = when {
                 meter.remainingPercent <= 10.0 -> c.red

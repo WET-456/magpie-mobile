@@ -237,6 +237,199 @@ object PluginMarket {
         return listings + extra
     }
 
+    /**
+     * Appends curated mobile-compatible account-management, quota/warmup page, and reverse-proxy
+     * community plugins verified from `magpie-community/plugins/registry.json`, only when the
+     * live registry list hasn't returned them yet (never duplicates live entries).
+     */
+    fun mergeCuratedMobileFallbacks(catalog: List<PluginListingItem>): List<PluginListingItem> {
+        val existing = catalog.map { packageName(it.`package`).lowercase() }.toSet()
+        val missing = curatedMobileFallbacks().filter {
+            packageName(it.`package`).lowercase() !in existing
+        }
+        return if (missing.isEmpty()) catalog else catalog + missing
+    }
+
+    fun curatedMobileFallbacks(): List<PluginListingItem> = listOf(
+        // Account management, quota tracking, window warmup, billing & fleet plugins
+        curatedItem(
+            pkg = "@magpie-community/opencode-sub2api-account-auth",
+            name = "Sub2API Account",
+            kind = "",
+            zh = "接入并管理 Sub2API 多账号池与订阅额度，通过本机网关统一向手机端 Agent 提供服务。",
+            en = "Connect and manage Sub2API account pools and subscription quotas via Magpie.",
+            providers = listOf("sub2api-account"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-window-warmup",
+            name = "Window Warmup",
+            kind = "page",
+            zh = "订阅额度窗口定时预热与自动保活看板，提前触发计费重置周期，手机端内嵌页面直接操控。",
+            en = "Schedule subscription quota window warmups to start billing windows early.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-model-quota",
+            name = "Model Quota",
+            kind = "page",
+            zh = "多账号模型配额聚合看板，一屏对比各订阅账号的剩余额度、重置倒计时与消耗速率。",
+            en = "Unified multi-account model quota and reset countdown board.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-usage-tree",
+            name = "Account Usage",
+            kind = "page",
+            zh = "按供应商与多账号分层的用量树视图，清晰追踪每个账号的 Token 与费用占比。",
+            en = "Hierarchical per-provider and per-account usage breakdown tree.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-account-map",
+            name = "Billing & Account Map",
+            kind = "page",
+            zh = "账号映射与计费归属管理看板，整理多套订阅/中转站账号的用途与成本分摊。",
+            en = "Account mapping and billing attribution view across providers.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-fleet",
+            name = "Fleet 多账号池",
+            kind = "page",
+            zh = "多账号池集中巡检与状态总览，快速发现限流、过期或异常账号。",
+            en = "Fleet overview for monitoring health and quota across many accounts.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-usage-board",
+            name = "Usage Board",
+            kind = "page",
+            zh = "可视化 Token 与费用统计看板，按时间维度分析各模型和调用方消耗。",
+            en = "Visual token and cost analytics dashboard.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-model-pricing",
+            name = "Model Pricing",
+            kind = "page",
+            zh = "全网主流模型输入/输出/缓存费率对照表，便于配置中转站定价与选型。",
+            en = "Reference model input/output/cache pricing table.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-free-tokens",
+            name = "Free Tokens",
+            kind = "page",
+            zh = "免费额度、公益模型与限时活动汇总页，一键查看可用免费模型来源。",
+            en = "Curated directory of free token tiers and community models.",
+        ),
+        curatedItem(
+            pkg = "@magpie-community/page-ua-switcher",
+            name = "UA Switcher",
+            kind = "page",
+            zh = "管理网关请求上游时的 User-Agent 标识切换配置。",
+            en = "Manage upstream request User-Agent switching profiles.",
+        ),
+        // Popular mobile-compatible reverse-proxy subscription provider plugins
+        curatedItem(
+            pkg = "@magpie-community/opencode-trae-auth",
+            name = "Trae",
+            kind = "",
+            zh = "通过网页 OAuth 接入 Trae 订阅账号，转为本机标准模型接口供手机端 Agent 使用。",
+            en = "Sign in to Trae via browser OAuth and serve models locally.",
+            providers = listOf("trae"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-minimax-auth",
+            name = "MiniMax Code",
+            kind = "",
+            zh = "接入 MiniMax Coding Plan 订阅与 API Key，支持多账号轮换与用量查询。",
+            en = "MiniMax Coding Plan subscription and API key provider.",
+            providers = listOf("minimax-coding-plan"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-kimi-work-auth",
+            name = "Kimi Work",
+            kind = "",
+            zh = "接入 Kimi 工作版订阅账号，支持网页登录与多账号切换。",
+            en = "Kimi Work subscription provider plugin.",
+            providers = listOf("kimi-work"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-doubao-work-auth",
+            name = "Doubao Work",
+            kind = "",
+            zh = "接入豆包工作版账号，在本机网关暴露标准对话与推理模型。",
+            en = "Doubao Work subscription provider plugin.",
+            providers = listOf("doubao-work"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-qwen-token-plan-cookie-auth",
+            name = "Qwen Token Plan",
+            kind = "",
+            zh = "通过 Cookie / 网页登录接入通义千问 Token Plan，支持多账号额度轮换。",
+            en = "Qwen Token Plan cookie-based multi-account provider.",
+            providers = listOf("qwen-token-plan"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-codearts-auth",
+            name = "CodeArts",
+            kind = "",
+            zh = "接入华为 CodeArts Doer 订阅模型服务。",
+            en = "Huawei CodeArts Doer subscription provider.",
+            providers = listOf("codearts"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-comate-auth",
+            name = "Comate",
+            kind = "",
+            zh = "接入百度文心快码 Comate 订阅账号。",
+            en = "Baidu Comate coding subscription provider.",
+            providers = listOf("comate"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-cline-auth",
+            name = "Cline",
+            kind = "",
+            zh = "通过 OAuth 登录 Cline 账号，聚合 Cline 提供的多款编程模型。",
+            en = "Sign in to Cline via browser OAuth.",
+            providers = listOf("cline"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-stepcode-auth",
+            name = "StepCode",
+            kind = "",
+            zh = "接入阶跃星辰 StepCode 编程订阅模型。",
+            en = "StepFun StepCode subscription provider.",
+            providers = listOf("stepcode"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-gemini-web-auth",
+            name = "Gemini Web",
+            kind = "",
+            zh = "通过网页登录态接入 Gemini Web 免费与订阅模型。",
+            en = "Use Gemini Web via browser session cookies.",
+            providers = listOf("gemini-web"),
+        ),
+        curatedItem(
+            pkg = "@magpie-community/opencode-cloudflare-workers-ai-auth",
+            name = "Cloudflare Workers AI",
+            kind = "",
+            zh = "通过 Account ID 与 API Token 接入 Cloudflare Workers AI 免费与托管模型。",
+            en = "Connect Cloudflare Workers AI models using API token.",
+            providers = listOf("cloudflare-workers-ai"),
+        ),
+    )
+
+    private fun curatedItem(
+        pkg: String,
+        name: String,
+        kind: String,
+        zh: String,
+        en: String,
+        providers: List<String> = emptyList(),
+    ): PluginListingItem = PluginListingItem(
+        `package` = pkg,
+        name = name,
+        kind = kind,
+        community = true,
+        providers = providers,
+        summary = mapOf("zh" to zh, "en" to en),
+    )
+
     /** Localized Chinese title & mobile description for Magpie's 15 built-in Go plugins (`GET /api/plugins/builtin`). */
     fun builtinMetaZh(item: BuiltinPluginItem): Pair<String, String> = when (item.id) {
         "budget" -> "调用密钥预算限额" to "限制每个调用密钥（Agent 专属密钥）可用的 Token 或预估费用上限。"

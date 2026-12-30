@@ -1,8 +1,5 @@
 package com.magpie.mobile.ui.hub
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,7 +29,9 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Shield
@@ -52,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,11 +68,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.magpie.mobile.BuildConfig
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.KeepAliveHelper
 import com.magpie.mobile.core.MagpieForegroundService
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.core.ThemeMode
 import com.magpie.mobile.data.DavSyncView
 import com.magpie.mobile.ui.components.GroupedListRow
@@ -91,8 +96,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Orca / T3 Code style minimal grouped Settings hub (100% native, zero WebView):
  * - Core module links (Plugins, Routing, Masking, Gateway/LAN)
- * - Customizable Bottom Navigation bar switches (initial 4 tabs; user can toggle optional tabs!)
- * - Appearance, Keep-alive, Port, Native WebDAV/S3 Sync sheet, Encrypted Backup & Live Logs sheet
+ * - Appearance, Hardened Keep-Alive / OEM Auto-Start, Port, Native WebDAV/S3 Sync, Encrypted Backup & Live Logs
  */
 @Composable
 fun SettingsScreen(
@@ -106,17 +110,17 @@ fun SettingsScreen(
     val c = MagpieTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val themeMode by app.prefs.themeMode.collectAsState()
-    val showRoutingTab by app.prefs.showRoutingTab.collectAsState()
-    val showPluginsTab by app.prefs.showPluginsTab.collectAsState()
-    val showMaskingTab by app.prefs.showMaskingTab.collectAsState()
-    val showDesktopPlugins by app.prefs.showDesktopAgentPlugins.collectAsState()
     val logs by app.daemon.logs.collectAsState()
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
     var portText by remember { mutableStateOf(app.prefs.gatewayPort.toString()) }
     var wakeLock by remember { mutableStateOf(app.prefs.keepWakeLock) }
     var bootStart by remember { mutableStateOf(app.prefs.autoStartOnBoot) }
+    var lastBootStatus by remember { mutableStateOf(app.prefs.lastBootStartStatus) }
+    var keepAlive by remember { mutableStateOf(KeepAliveHelper.check(context)) }
     var davSync by remember { mutableStateOf(app.uiCache.davSync) }
     var backupPass by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
@@ -126,9 +130,27 @@ fun SettingsScreen(
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                keepAlive = KeepAliveHelper.check(context)
+                lastBootStatus = app.prefs.lastBootStartStatus
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L && app.uiCache.davSync != null) {
+            davSync = app.uiCache.davSync
+        }
+    }
+
     LaunchedEffect(gatewayReady) {
         if (!gatewayReady) return@LaunchedEffect
-        runCatching { app.api.getDavSync() }.onSuccess {
+        if (davSync != null && app.preloader.isFresh()) return@LaunchedEffect
+        safeSuspendCatching { app.api.getDavSync() }.onSuccess {
             davSync = it
             app.uiCache.davSync = it
         }
@@ -188,40 +210,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Customizable Bottom Bar & Display (Orca Image 7 inspired!)
-            item {
-                SectionHeaderText("导航栏与显示")
-                MagpieCard(cornerRadius = 20.dp) {
-                    ToggleRow(
-                        title = "底栏显示「路由」",
-                        subtitle = "关闭时可从供应商或设置进入，保持精简四栏",
-                        checked = showRoutingTab,
-                        onCheckedChange = { app.prefs.setShowRoutingTab(it) },
-                    )
-                    MagpieCardDivider(indentStart = 16.dp)
-                    ToggleRow(
-                        title = "底栏显示「插件」",
-                        subtitle = "将社区反代插件中心固定到底部导航栏",
-                        checked = showPluginsTab,
-                        onCheckedChange = { app.prefs.setShowPluginsTab(it) },
-                    )
-                    MagpieCardDivider(indentStart = 16.dp)
-                    ToggleRow(
-                        title = "底栏显示「脱敏」",
-                        subtitle = "在底部导航栏直接访问隐私脱敏与预览",
-                        checked = showMaskingTab,
-                        onCheckedChange = { app.prefs.setShowMaskingTab(it) },
-                    )
-                    MagpieCardDivider(indentStart = 16.dp)
-                    ToggleRow(
-                        title = "显示桌面 / Agent 系插件",
-                        subtitle = "默认隐藏仅面向电脑端或桌面 Agent 的插件",
-                        checked = showDesktopPlugins,
-                        onCheckedChange = { app.prefs.setShowDesktopAgentPlugins(it) },
-                    )
-                }
-            }
-
             // Appearance
             item {
                 SectionHeaderText("外观")
@@ -243,7 +231,7 @@ fun SettingsScreen(
                                         ThemeMode.DARK -> "dark"
                                     }
                                     scope.launch {
-                                        runCatching { app.api.updateSettings(mapOf("theme" to JsonPrimitive(goTheme))) }
+                                        safeSuspendCatching { app.api.updateSettings(mapOf("theme" to JsonPrimitive(goTheme))) }
                                     }
                                 }
                             },
@@ -277,7 +265,7 @@ fun SettingsScreen(
                                         return@Button
                                     }
                                     scope.launch {
-                                        runCatching {
+                                        safeSuspendCatching {
                                             if (gatewayReady) app.api.setGatewayPort(p)
                                             app.prefs.gatewayPort = p
                                             MagpieForegroundService.restart(context)
@@ -295,8 +283,8 @@ fun SettingsScreen(
                     }
                     MagpieCardDivider(indentStart = 16.dp)
                     ToggleRow(
-                        title = "保持 WakeLock 唤醒锁",
-                        subtitle = "避免息屏后中断流式响应",
+                        title = "保持 CPU + Wi-Fi 唤醒锁",
+                        subtitle = "同时锁定 CPU 与低延迟 Wi-Fi，防止切后台或息屏断流",
                         checked = wakeLock,
                         onCheckedChange = {
                             wakeLock = it
@@ -307,7 +295,11 @@ fun SettingsScreen(
                     MagpieCardDivider(indentStart = 16.dp)
                     ToggleRow(
                         title = "开机自启本机网关",
-                        subtitle = "仅在本机模式下生效",
+                        subtitle = if (lastBootStatus.isNotBlank()) {
+                            "仅本机模式 · 上次记录：$lastBootStatus"
+                        } else {
+                            "需同时放行电池优化与下方厂商自启动，Android 14+ 否则可能被系统拦截"
+                        },
                         checked = bootStart,
                         onCheckedChange = {
                             bootStart = it
@@ -317,17 +309,27 @@ fun SettingsScreen(
                     MagpieCardDivider(indentStart = 16.dp)
                     GroupedListRow(
                         title = "忽略电池优化（推荐）",
+                        subtitle = "防止切到 dsh-go 等客户端后系统冻结 127.0.0.1 端口",
                         icon = Icons.Outlined.BatteryChargingFull,
-                        onClick = {
-                            runCatching {
-                                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                context.startActivity(i)
-                            }.onFailure {
-                                runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                            }
-                        },
+                        iconTint = if (keepAlive.batteryOptimizedOut) c.green else c.amber,
+                        trailingText = if (keepAlive.batteryOptimizedOut) "已放行" else "未放行",
+                        onClick = { KeepAliveHelper.openBatteryExemption(context) },
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "常驻通知权限（防系统冻结）",
+                        subtitle = "保持前台通知常驻，提升后台进程存活优先级",
+                        icon = Icons.Outlined.NotificationsActive,
+                        iconTint = if (keepAlive.notificationsEnabled) c.green else c.amber,
+                        trailingText = if (keepAlive.notificationsEnabled) "已开启" else "未开启",
+                        onClick = { KeepAliveHelper.openNotificationSettings(context) },
+                    )
+                    MagpieCardDivider(indentStart = 50.dp)
+                    GroupedListRow(
+                        title = "厂商自启动与后台权限",
+                        subtitle = "小米 / OPPO / vivo / 华为 / 三星锁后台与开机自启直达",
+                        icon = Icons.Outlined.RocketLaunch,
+                        onClick = { KeepAliveHelper.openOemAutoStartSettings(context) },
                     )
                     MagpieCardDivider(indentStart = 16.dp)
                     Row(
@@ -380,7 +382,7 @@ fun SettingsScreen(
                                 if (!gatewayReady || syncing) return@GroupedListRow
                                 syncing = true
                                 scope.launch {
-                                    runCatching { app.api.triggerDavSyncNow() }
+                                    safeSuspendCatching { app.api.triggerDavSyncNow() }
                                         .onSuccess {
                                             davSync = it
                                             Toast.makeText(context, it.notice.ifBlank { "同步完成" }, Toast.LENGTH_SHORT).show()
@@ -404,7 +406,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    runCatching { app.api.exportBackup(backupPass) }
+                                    safeSuspendCatching { app.api.exportBackup(backupPass) }
                                         .onSuccess { Toast.makeText(context, "已导出：${it.path}", Toast.LENGTH_LONG).show() }
                                         .onFailure { Toast.makeText(context, "导出失败: ${it.message}", Toast.LENGTH_SHORT).show() }
                                 }
@@ -442,7 +444,7 @@ fun SettingsScreen(
             gatewayReady = gatewayReady,
             onSave = { url, user, password, passphrase, endpoint, region ->
                 scope.launch {
-                    runCatching { app.api.saveDavSync(url, user, password, passphrase, endpoint, region) }
+                    safeSuspendCatching { app.api.saveDavSync(url, user, password, passphrase, endpoint, region) }
                         .onSuccess {
                             davSync = it
                             showSyncSheet = false
@@ -453,7 +455,7 @@ fun SettingsScreen(
             },
             onDisable = {
                 scope.launch {
-                    runCatching { app.api.disableDavSync() }
+                    safeSuspendCatching { app.api.disableDavSync() }
                         .onSuccess {
                             davSync = it
                             showSyncSheet = false

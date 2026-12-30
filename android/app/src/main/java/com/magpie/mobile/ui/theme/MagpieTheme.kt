@@ -1,7 +1,9 @@
 package com.magpie.mobile.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -184,6 +186,7 @@ object MagpieTheme {
         @Composable get() = LocalMagpieColors.current
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MagpieMobileTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -243,8 +246,9 @@ fun MagpieMobileTheme(
         )
     }
     CompositionLocalProvider(LocalMagpieColors provides colors) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = m3Colors,
+            motionScheme = MotionScheme.expressive(),
             typography = MagpieTypography,
             content = content,
         )

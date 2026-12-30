@@ -26,6 +26,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Dismiss Android 12+ static full-screen splash immediately so our custom drop-in animation runs
+            splashScreen.setOnExitAnimationListener { view -> view.remove() }
+        }
         enableEdgeToEdge()
 
         val app = application as MagpieApplication
@@ -49,6 +53,14 @@ class MainActivity : ComponentActivity() {
                 deepLinkView = deepLinkView,
                 onDeepLinkConsumed = { deepLinkView = null },
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as MagpieApplication
+        if (app.prefs.runMode.value == RunMode.LOCAL) {
+            MagpieForegroundService.start(this)
         }
     }
 

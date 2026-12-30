@@ -60,7 +60,9 @@ import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.MagpieForegroundService
 import com.magpie.mobile.core.RunMode
+import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.CallerKeyItem
+import kotlinx.coroutines.CancellationException
 import com.magpie.mobile.data.SettingsSummary
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
@@ -87,8 +89,8 @@ fun GatewayLanScreen(
     val scope = rememberCoroutineScope()
 
     val runMode by app.prefs.runMode.collectAsState()
-    var settings by remember { mutableStateOf<SettingsSummary?>(null) }
-    var callerKeys by remember { mutableStateOf<List<CallerKeyItem>>(emptyList()) }
+    var settings by remember { mutableStateOf(app.uiCache.settingsSummary) }
+    var callerKeys by remember { mutableStateOf(app.uiCache.callerKeys) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busyLan by remember { mutableStateOf(false) }
@@ -111,15 +113,26 @@ fun GatewayLanScreen(
     val parsedRemote = remember(remoteLinkInput) { app.api.parseRemoteLink(remoteLinkInput) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
+    val preloadVersion by app.preloader.preloadVersion.collectAsState()
     val baseUrl = status.gatewayUrl.trimEnd('/')
+
+    LaunchedEffect(preloadVersion) {
+        if (preloadVersion > 0L) {
+            app.uiCache.settingsSummary?.let { settings = it }
+            if (app.uiCache.callerKeys.isNotEmpty()) callerKeys = app.uiCache.callerKeys
+        }
+    }
 
     LaunchedEffect(gatewayReady, refreshTick) {
         if (!gatewayReady) return@LaunchedEffect
+        if (refreshTick == 0 && settings != null && app.preloader.isFresh()) return@LaunchedEffect
         loading = true
         errorMsg = null
         try {
-            settings = app.api.getSettings()
-            callerKeys = app.api.getCallerKeys().keys
+            settings = app.api.getSettings().also { app.uiCache.settingsSummary = it }
+            callerKeys = app.api.getCallerKeys().keys.also { app.uiCache.callerKeys = it }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errorMsg = e.message ?: "加载网关配置失败"
         } finally {
@@ -202,7 +215,7 @@ fun GatewayLanScreen(
                                 onCheckedChange = { on ->
                                     busyLan = true
                                     scope.launch {
-                                        runCatching { settings = app.api.setLanSharing(on) }
+                                        safeSuspendCatching { settings = app.api.setLanSharing(on) }
                                             .onFailure { errorMsg = it.message ?: "切换局域网共享失败" }
                                         busyLan = false
                                     }
@@ -258,13 +271,13 @@ fun GatewayLanScreen(
                                     currency = currency,
                                     onToggle = { on ->
                                         scope.launch {
-                                            runCatching { callerKeys = app.api.toggleCallerKey(item.id, on).keys }
+                                            safeSuspendCatching { callerKeys = app.api.toggleCallerKey(item.id, on).keys }
                                                 .onFailure { errorMsg = it.message }
                                         }
                                     },
                                     onCopy = {
                                         scope.launch {
-                                            runCatching {
+                                            safeSuspendCatching {
                                                 val secret = app.api.copyCallerKey(item.id)
                                                 if (secret.isNotBlank()) copyToClipboard(context, item.name, secret, "已复制密钥 ${item.name}")
                                             }.onFailure { errorMsg = it.message }
@@ -361,7 +374,7 @@ fun GatewayLanScreen(
                         val name = newKeyName.trim().ifBlank { "mobile-key" }
                         showAddKeyDialog = false
                         scope.launch {
-                            runCatching {
+                            safeSuspendCatching {
                                 val resp = app.api.addCallerKey(name)
                                 callerKeys = resp.keys
                                 if (resp.secret.isNotBlank()) mintedSecret = resp.secret
@@ -409,7 +422,7 @@ fun GatewayLanScreen(
                 TextButton(onClick = {
                     confirmDeleteKey = null
                     scope.launch {
-                        runCatching { callerKeys = app.api.removeCallerKey(key.id).keys }
+                        safeSuspendCatching { callerKeys = app.api.removeCallerKey(key.id).keys }
                             .onFailure { errorMsg = it.message }
                     }
                 }) { Text("删除", color = c.red, fontWeight = FontWeight.SemiBold) }
