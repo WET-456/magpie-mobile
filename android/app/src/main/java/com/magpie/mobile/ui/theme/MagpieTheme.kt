@@ -1,5 +1,8 @@
 package com.magpie.mobile.ui.theme
 
+import android.app.Activity
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
@@ -15,14 +18,17 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.magpie.mobile.core.ThemeMode
 
 @Immutable
@@ -218,6 +224,25 @@ fun MagpieMobileTheme(
         ThemeMode.DARK -> true
     }
     val colors = if (dark) DarkMagpieColors else LightMagpieColors
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val win = (view.context as? Activity)?.window ?: return@SideEffect
+            @Suppress("DEPRECATION")
+            win.statusBarColor = AndroidColor.TRANSPARENT
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = AndroidColor.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                win.isStatusBarContrastEnforced = false
+                win.isNavigationBarContrastEnforced = false
+            }
+            WindowCompat.getInsetsController(win, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val m3Colors = if (dark) {
         darkColorScheme(
             primary = colors.accent,

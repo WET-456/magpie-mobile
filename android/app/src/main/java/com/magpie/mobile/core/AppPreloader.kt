@@ -6,6 +6,10 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.agents.MobileAgentCatalog
+import com.magpie.mobile.data.BuiltinPluginItem
+import com.magpie.mobile.data.PluginPageItem
+import com.magpie.mobile.data.PluginsResponse
+import com.magpie.mobile.plugins.PluginMarket
 import com.magpie.mobile.ui.icons.MagpieIconResolver
 import com.magpie.mobile.ui.icons.MagpieIconSource
 import kotlinx.coroutines.CoroutineScope
@@ -142,6 +146,7 @@ class AppPreloader(
                 }
                 if (provResp != null) {
                     app.catalogSync.applyProvidersSnapshot(provResp, groupsResp?.groups)
+                    app.pluginCatalog.submit { it.copy(subs = provResp.plugins) }
                     // Immediately pre-decode active provider icons into Coil memory cache
                     withTimeoutOrNull(500L) { prefetchCriticalIcons() }
                 }
@@ -191,15 +196,7 @@ class AppPreloader(
                     val plDef = async { safeSuspendCatching { app.api.getPlugins() }.getOrNull() }
                     val biDef = async { safeSuspendCatching { app.api.getBuiltinPlugins() }.getOrNull() }
                     val pgDef = async { safeSuspendCatching { app.api.getPluginPages() }.getOrNull() }
-                    plDef.await()?.let { pr ->
-                        cache.installedPlugins = pr.plugins
-                        cache.bunReady = pr.bun
-                        cache.bunVersion = pr.bunVersion
-                        cache.chinaMirror = pr.mirror
-                        cache.pluginsLoaded = true
-                    }
-                    biDef.await()?.let { cache.builtinPlugins = it }
-                    pgDef.await()?.let { cache.pluginPages = it }
+                    applyPluginsSnapshot(plDef.await(), biDef.await(), pgDef.await())
                 }
                 stepDone()
             }
@@ -249,15 +246,7 @@ class AppPreloader(
                         val pl = safeSuspendCatching { app.api.getPlugins() }.getOrNull()
                         val bi = safeSuspendCatching { app.api.getBuiltinPlugins() }.getOrNull()
                         val pg = safeSuspendCatching { app.api.getPluginPages() }.getOrNull()
-                        pl?.let { pr ->
-                            cache.installedPlugins = pr.plugins
-                            cache.bunReady = pr.bun
-                            cache.bunVersion = pr.bunVersion
-                            cache.chinaMirror = pr.mirror
-                            cache.pluginsLoaded = true
-                        }
-                        bi?.let { cache.builtinPlugins = it }
-                        pg?.let { cache.pluginPages = it }
+                        applyPluginsSnapshot(pl, bi, pg)
                         _preloadVersion.value = _preloadVersion.value + 1L
                     }
                 }
@@ -273,19 +262,35 @@ class AppPreloader(
                 }
                 launch {
                     safeSuspendCatching { app.api.getPluginListings(wait = false) }.onSuccess { res ->
-                        if (res.listings.isNotEmpty()) cache.pluginListings = res.listings
+                        if (res.listings.isNotEmpty()) {
+                            app.pluginCatalog.submit { it.copy(listings = res.listings) }
+                            val names = PluginMarket.npmNames(res.listings, cache.installedPlugins)
+                            if (names.isNotEmpty()) {
+                                safeSuspendCatching { app.api.getPluginNpm(names, wait = false) }.onSuccess { npmRes ->
+                                    if (npmRes.npm.isNotEmpty()) {
+                                        app.pluginCatalog.submit { cur -> cur.copy(npm = cur.npm + npmRes.npm) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 launch {
                     safeSuspendCatching { app.api.getPluginGithub(wait = false) }.onSuccess { res ->
-                        if (res.repos.isNotEmpty()) cache.githubRepos = res.repos
+                        if (res.repos.isNotEmpty()) {
+                            app.pluginCatalog.submit { it.copy(githubRepos = res.repos) }
+                        }
                     }
                 }
                 launch {
                     safeSuspendCatching { app.api.getPluginCounts() }.onSuccess { res ->
-                        if (res.plugins.isNotEmpty()) cache.pluginCounts = res.plugins
-                        if (res.liked.isNotEmpty()) cache.likedPlugins = res.liked.toSet()
                         if (res.plugins.isNotEmpty() || res.liked.isNotEmpty()) {
+                            app.pluginCatalog.submit { cur ->
+                                cur.copy(
+                                    counts = if (res.plugins.isNotEmpty()) res.plugins else cur.counts,
+                                    liked = if (res.liked.isNotEmpty()) res.liked.toSet() else cur.liked,
+                                )
+                            }
                             _preloadVersion.value = _preloadVersion.value + 1L
                         }
                     }
@@ -297,25 +302,50 @@ class AppPreloader(
         }
     }
 
+    private fun applyPluginsSnapshot(
+        pl: PluginsResponse?,
+        bi: List<BuiltinPluginItem>?,
+        pg: List<PluginPageItem>?,
+    ) {
+        if (pl == null && bi == null && pg == null) return
+        app.pluginCatalog.submit { cur ->
+            cur.copy(
+                installed = pl?.plugins ?: cur.installed,
+                bunReady = pl?.bun ?: cur.bunReady,
+                bunVersion = pl?.bunVersion ?: cur.bunVersion,
+                chinaMirror = pl?.mirror ?: cur.chinaMirror,
+                loaded = cur.loaded || pl != null,
+                builtins = bi ?: cur.builtins,
+                pages = pg ?: cur.pages,
+            )
+        }
+    }
+
+    private fun collectIconUrls(includeMarket: Boolean): Set<String> {
+        val base = app.api.webBaseUrl()
+        if (base.isBlank()) return emptySet()
+        return buildSet {
+            fun addIcon(icon: String?) {
+                val src = MagpieIconResolver.resolve(icon, base)
+                if (src is MagpieIconSource.Remote) add(src.url)
+            }
+            app.uiCache.providers.forEach { p ->
+                addIcon(p.icon)
+                addIcon(p.account?.agentIcon)
+            }
+            app.uiCache.installedPlugins.forEach { pl -> addIcon(pl.icon) }
+            if (includeMarket) {
+                app.uiCache.presets.take(24).forEach { pr -> addIcon(pr.icon) }
+                app.uiCache.pluginListings.take(20).forEach { l -> addIcon(l.icon) }
+            }
+        }
+    }
+
     private suspend fun prefetchCriticalIcons() {
         runCatching {
-            val base = app.api.webBaseUrl()
-            if (base.isBlank()) return
-            val loader = Coil.imageLoader(app)
-            val urls = buildSet {
-                fun addIcon(icon: String?) {
-                    val src = MagpieIconResolver.resolve(icon, base)
-                    if (src is MagpieIconSource.Remote) add(src.url)
-                }
-                app.uiCache.providers.forEach { p ->
-                    addIcon(p.icon)
-                    addIcon(p.account?.agentIcon)
-                }
-                app.uiCache.installedPlugins.forEach { pl ->
-                    addIcon(pl.icon)
-                }
-            }
+            val urls = collectIconUrls(includeMarket = false)
             if (urls.isEmpty()) return
+            val loader = Coil.imageLoader(app)
             supervisorScope {
                 urls.take(24).map { url ->
                     async {
@@ -337,28 +367,9 @@ class AppPreloader(
 
     private fun prefetchIcons() {
         runCatching {
-            val base = app.api.webBaseUrl()
-            if (base.isBlank()) return
+            val urls = collectIconUrls(includeMarket = true)
+            if (urls.isEmpty()) return
             val loader = Coil.imageLoader(app)
-            val urls = buildSet {
-                fun addIcon(icon: String?) {
-                    val src = MagpieIconResolver.resolve(icon, base)
-                    if (src is MagpieIconSource.Remote) add(src.url)
-                }
-                app.uiCache.providers.forEach { p ->
-                    addIcon(p.icon)
-                    addIcon(p.account?.agentIcon)
-                }
-                app.uiCache.presets.take(24).forEach { pr ->
-                    addIcon(pr.icon)
-                }
-                app.uiCache.installedPlugins.forEach { pl ->
-                    addIcon(pl.icon)
-                }
-                app.uiCache.pluginListings.take(20).forEach { l ->
-                    addIcon(l.icon)
-                }
-            }
             urls.take(48).forEach { url ->
                 loader.enqueue(
                     ImageRequest.Builder(app)

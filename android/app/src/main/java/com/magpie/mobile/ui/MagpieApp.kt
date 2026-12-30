@@ -75,10 +75,12 @@ import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.R
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.PreloadState
+import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.ui.agents.AgentsScreen
 import com.magpie.mobile.ui.components.QrCodeDialog
 import com.magpie.mobile.ui.hub.GatewayLanScreen
 import com.magpie.mobile.ui.hub.MaskingScreen
+import com.magpie.mobile.ui.hub.PluginPageHostOverlay
 import com.magpie.mobile.ui.hub.PluginsScreen
 import com.magpie.mobile.ui.hub.SettingsScreen
 import com.magpie.mobile.ui.insights.InsightsScreen
@@ -130,6 +132,9 @@ fun MagpieApp(
     var lastSubPage by remember { mutableStateOf(SubPage.PLUGINS) }
     var editingProviderId by remember { mutableStateOf<String?>(null) }
     var lastEditingProviderId by remember { mutableStateOf("") }
+    var activePluginPage by remember { mutableStateOf<PluginPageItem?>(null) }
+    var lastPluginPage by remember { mutableStateOf<PluginPageItem?>(null) }
+    var pendingPluginSpec by remember { mutableStateOf<String?>(null) }
     var providersRefreshSignal by remember { mutableIntStateOf(0) }
     var showQr by remember { mutableStateOf(false) }
     var showOnboarding by remember { mutableStateOf(!app.prefs.onboardingDone) }
@@ -144,6 +149,12 @@ fun MagpieApp(
     LaunchedEffect(editingProviderId) {
         if (!editingProviderId.isNullOrBlank()) {
             lastEditingProviderId = editingProviderId!!
+        }
+    }
+
+    LaunchedEffect(activePluginPage) {
+        if (activePluginPage != null) {
+            lastPluginPage = activePluginPage
         }
     }
 
@@ -298,6 +309,9 @@ fun MagpieApp(
                                 providersRefreshSignal++
                             },
                             onOpenProvider = { editingProviderId = it },
+                            onOpenPluginPage = { activePluginPage = it },
+                            pendingOpenSpec = pendingPluginSpec,
+                            onPendingOpenSpecConsumed = { pendingPluginSpec = null },
                         )
                         SubPage.ROUTING -> RoutingScreen(
                             app = app,
@@ -356,6 +370,33 @@ fun MagpieApp(
                             },
                         )
                     }
+                }
+            }
+
+            // Adaptive full-screen Plugin Page overlay hosted directly inside MainActivity's edge-to-edge window
+            AnimatedVisibility(
+                visible = activePluginPage != null,
+                enter = slideInHorizontally(
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 540f),
+                    initialOffsetX = { it / 8 },
+                ) + fadeIn(tween(140)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(140, easing = FastOutSlowInEasing),
+                    targetOffsetX = { it / 10 },
+                ) + fadeOut(tween(120)),
+            ) {
+                val pg = activePluginPage ?: lastPluginPage
+                if (pg != null) {
+                    PluginPageHostOverlay(
+                        app = app,
+                        page = pg,
+                        onOpenPluginSpec = { spec ->
+                            activePluginPage = null
+                            subPage = SubPage.PLUGINS
+                            pendingPluginSpec = spec
+                        },
+                        onDismiss = { activePluginPage = null },
+                    )
                 }
             }
 

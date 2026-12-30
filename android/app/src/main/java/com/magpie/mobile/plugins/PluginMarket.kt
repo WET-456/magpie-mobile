@@ -540,13 +540,6 @@ object PluginMarket {
     fun hasUpdate(entry: PluginEntryItem): Boolean =
         entry.version.isNotBlank() && entry.latest.isNotBlank() && isNewer(entry.latest, entry.version)
 
-    /** The card's byline (plugins.js byline): community plugins say so, others their publisher. */
-    fun bylineOf(listing: PluginListingItem): String {
-        val pkg = listing.`package`
-        return if (listing.community) "magpie 社区 · $pkg"
-        else listOf(listing.npm?.publisher.orEmpty(), pkg).filter { it.isNotBlank() }.joinToString(" · ")
-    }
-
     /** Looks up a listing's community usage/likes count from `/api/plugins/counts`. */
     fun countFor(listing: PluginListingItem, counts: Map<String, PluginCountStat>): PluginCountStat? {
         if (counts.isEmpty()) return null

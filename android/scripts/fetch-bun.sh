@@ -4,7 +4,7 @@ set -euo pipefail
 BUN_VERSION="${BUN_VERSION:-1.5.0}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CACHE_DIR="${REPO_ROOT}/android/.cache/bun"
-OUT_BASE="${REPO_ROOT}/android/app/src/full/jniLibs"
+OUT_BASE="${REPO_ROOT}/android/app/src/main/jniLibs"
 mkdir -p "${CACHE_DIR}"
 
 fetch_one() {

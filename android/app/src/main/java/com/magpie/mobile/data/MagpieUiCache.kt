@@ -55,6 +55,8 @@ class MagpieUiCache {
     @Volatile var traceTotals: TraceTotals = TraceTotals()
     @Volatile var routingGroups: List<RoutingGroupItem> = emptyList()
     @Volatile var groupModelRefs: List<GroupModelRef> = emptyList()
+    @Volatile var routeHistory: RouteHistoryResponse? = null
+    @Volatile var contextResp: ContextResponse? = null
 
     // MaskingScreen, GatewayLanScreen & SettingsScreen
     @Volatile var maskingLoaded: Boolean = false

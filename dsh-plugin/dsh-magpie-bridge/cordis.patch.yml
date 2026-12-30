@@ -1,0 +1,11 @@
+- insert:
+    - id: dsh-magpie-bridge
+      name: 'dsh-magpie-bridge'
+      config:
+        displayName: 'Magpie'
+        baseUrl: '{{MAGPIE_BASE_URL}}/v1'
+        apiKey: '{{MAGPIE_API_KEY}}'
+        defaultModel: '{{MAGPIE_DEFAULT_MODEL}}'
+        refreshSeconds: 30
+        firstEventTimeoutMs: 300000
+        idleTimeoutMs: 180000

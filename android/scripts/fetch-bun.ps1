@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $CacheDir = Join-Path $RepoRoot "android\.cache\bun"
-$OutBase = Join-Path $RepoRoot "android\app\src\full\jniLibs"
+$OutBase = Join-Path $RepoRoot "android\app\src\main\jniLibs"
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 
 $artifacts = @(

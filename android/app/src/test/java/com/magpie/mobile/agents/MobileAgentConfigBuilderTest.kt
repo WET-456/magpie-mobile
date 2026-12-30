@@ -104,6 +104,7 @@ class MobileAgentConfigBuilderTest {
         assertTrue(decoded.contains("\"baseUrl\":\"http://127.0.0.1:3425/v1\""))
         assertTrue(decoded.contains("\"apiKey\":\"mgp_rk\""))
         assertTrue(decoded.contains("\"useResponseApi\":true"))
+        assertTrue(decoded.contains("\"modelId\":\"gemini/gemini-2.5-pro\""))
     }
 
     @Test
@@ -245,5 +246,50 @@ class MobileAgentConfigBuilderTest {
         assertTrue(script.contains("mkdir -p \"\$HOME/.claude\""))
         assertTrue(script.contains("base64 -d > \"\$HOME/.claude/settings.json\""))
         assertTrue(!script.contains("escape.txt"))
+    }
+
+    @Test
+    fun dshBridgePackagerBuildsValidNpmStyleTgzWithBakedGatewayAndKey() {
+        val patch = MobileAgentConfigBuilder.dshBridgePatch(
+            "http://127.0.0.1:3425/",
+            "mgp_key's_123",
+            "opencode-zen-free/deepseek-v4.1-flash-free",
+        )
+        assertTrue(patch.contains("- insert:"))
+        assertTrue(patch.contains("name: 'dsh-magpie-bridge'"))
+        assertTrue(patch.contains("baseUrl: 'http://127.0.0.1:3425/v1'"))
+        assertTrue(patch.contains("apiKey: 'mgp_key''s_123'"))
+        assertTrue(patch.contains("defaultModel: 'opencode-zen-free/deepseek-v4.1-flash-free'"))
+
+        val tgz = DshBridgePackager.buildTarGz(
+            linkedMapOf(
+                "package/package.json" to """{"name":"dsh-magpie-bridge"}""".toByteArray(StandardCharsets.UTF_8),
+                "package/cordis.patch.yml" to patch.toByteArray(StandardCharsets.UTF_8),
+                "package/lib/index.js" to "export const name = 'dsh-magpie-bridge'\n".toByteArray(StandardCharsets.UTF_8),
+            ),
+        )
+        // Round-trip via GZIPInputStream and verify ustar headers + entry contents
+        val tar = java.util.zip.GZIPInputStream(tgz.inputStream()).use { it.readBytes() }
+        val parsed = linkedMapOf<String, String>()
+        var offset = 0
+        while (offset + 512 <= tar.size) {
+            val header = tar.copyOfRange(offset, offset + 512)
+            if (header.all { it == 0.toByte() }) break
+            val entryName = header.copyOfRange(0, 100).takeWhile { it != 0.toByte() }.toByteArray().toString(StandardCharsets.UTF_8)
+            val sizeStr = header.copyOfRange(124, 136).takeWhile { it != 0.toByte() && it != ' '.code.toByte() }.toByteArray().toString(StandardCharsets.US_ASCII)
+            val magic = header.copyOfRange(257, 262).toString(StandardCharsets.US_ASCII)
+            assertEquals("ustar", magic)
+            val size = sizeStr.toInt(8)
+            offset += 512
+            val body = tar.copyOfRange(offset, offset + size).toString(StandardCharsets.UTF_8)
+            parsed[entryName] = body
+            offset += ((size + 511) / 512) * 512
+        }
+        assertEquals(
+            listOf("package/package.json", "package/cordis.patch.yml", "package/lib/index.js"),
+            parsed.keys.toList(),
+        )
+        assertTrue(parsed.getValue("package/cordis.patch.yml").contains("http://127.0.0.1:3425/v1"))
+        assertTrue(parsed.getValue("package/cordis.patch.yml").contains("mgp_key''s_123"))
     }
 }

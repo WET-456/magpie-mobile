@@ -4,7 +4,10 @@ import com.magpie.mobile.core.MagpieDaemonManager
 import com.magpie.mobile.core.MagpiePreferences
 import com.magpie.mobile.core.RunMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -19,6 +22,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -27,6 +32,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.TimeZone
@@ -78,6 +84,13 @@ class MagpieApiClient(
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    // Dedicated long-poll client (server waits up to 25s on /api/gateway/trace?wait=1).
+    private val longPollClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(40, TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile
     private var lastRemoteBootstrap: String = ""
@@ -153,14 +166,32 @@ class MagpieApiClient(
         return builder
     }
 
-    private suspend fun getText(path: String): String = withContext(Dispatchers.IO) {
-        ensureRemoteSession()
-        val req = authRequestBuilder("${webBaseUrl()}$path").get().build()
-        client.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw parseError(resp.code, body)
-            body
+    /** Cancels the underlying OkHttp Call immediately when the coroutine is cancelled. */
+    private suspend fun executeCancellable(httpClient: OkHttpClient, req: Request): String =
+        suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCancelled) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!cont.isCancelled) {
+                            if (resp.isSuccessful) cont.resume(body)
+                            else cont.resumeWithException(parseError(resp.code, body))
+                        }
+                    }
+                }
+            })
         }
+
+    private suspend fun getText(path: String, useLongPoll: Boolean = false): String {
+        withContext(Dispatchers.IO) { ensureRemoteSession() }
+        val req = authRequestBuilder("${webBaseUrl()}$path").get().build()
+        return executeCancellable(if (useLongPoll) longPollClient else client, req)
     }
 
     private suspend fun postText(path: String, payload: String = "{}"): String = withContext(Dispatchers.IO) {
@@ -388,20 +419,42 @@ class MagpieApiClient(
 
     // ---- Multi-account & multi-key management (/api/login/*, /api/keys/*, /api/provider/account*, check-in) ----
 
-    suspend fun getLoginUsage(agent: String): List<SubscriptionQuotaItem> =
-        json.decodeFromString(
-            kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
-            getText("/api/login/usage?agent=${URLEncoder.encode(agent, "UTF-8")}"),
-        )
+    /**
+     * Go `GET /api/login/usage?agent=<agent>` (`internal/gui/providers.go:5090`) returns a JSON
+     * object `map[string]SubscriptionQuota` keyed by raw login user (preserving the raw key even
+     * when `NamedBy` replaces `.user` with an alias). Also tolerates a JSON array or null.
+     */
+    suspend fun getLoginUsage(agent: String): List<SubscriptionQuotaItem> {
+        val raw = getText("/api/login/usage?agent=${URLEncoder.encode(agent, "UTF-8")}").trim()
+        if (raw.isEmpty() || raw == "null") return emptyList()
+        val el = json.parseToJsonElement(raw)
+        return when (el) {
+            is JsonObject -> el.entries.mapNotNull { (key, value) ->
+                if (value !is JsonObject) return@mapNotNull null
+                val item = json.decodeFromJsonElement(SubscriptionQuotaItem.serializer(), value)
+                item.copy(
+                    accountKey = key,
+                    user = item.user.ifBlank { key },
+                    provider = item.provider.ifBlank { agent },
+                )
+            }
+            is JsonArray -> json.decodeFromJsonElement(
+                kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
+                el,
+            )
+            else -> emptyList()
+        }
+    }
 
+    /** Go handler is `POST /api/usage/quotas/refresh?provider=<id>[&user=<user>]` (`internal/gui/usage.go:506`). */
     suspend fun refreshAccountQuota(providerId: String, user: String = ""): List<SubscriptionQuotaItem> {
         val qs = buildString {
-            append("?id=").append(URLEncoder.encode(providerId, "UTF-8"))
+            append("?provider=").append(URLEncoder.encode(providerId, "UTF-8"))
             if (user.isNotBlank()) append("&user=").append(URLEncoder.encode(user, "UTF-8"))
         }
         return json.decodeFromString(
             kotlinx.serialization.builtins.ListSerializer(SubscriptionQuotaItem.serializer()),
-            getText("/api/usage/quotas/refresh$qs"),
+            postText("/api/usage/quotas/refresh$qs"),
         )
     }
 
@@ -591,10 +644,16 @@ class MagpieApiClient(
             postText("/api/groups/pin", buildJsonObject { put("id", id); put("on", on) }.toString())
         )
 
-    // ---- /api/gateway/trace & /history & /route ----
+    // ---- /api/gateway/trace & /history & /route & /api/context ----
 
-    suspend fun getTrace(after: Long = 0): TraceResponse =
-        json.decodeFromString(TraceResponse.serializer(), getText("/api/gateway/trace?after=$after"))
+    suspend fun getTrace(after: Long = 0, wait: Boolean = false, owners: Int? = null): TraceResponse {
+        val qs = buildString {
+            append("?after=").append(after)
+            if (wait) append("&wait=1")
+            if (owners != null) append("&owners=").append(owners)
+        }
+        return json.decodeFromString(TraceResponse.serializer(), getText("/api/gateway/trace$qs", useLongPoll = wait))
+    }
 
     suspend fun getRouteHistory(day: String? = null): RouteHistoryResponse {
         val qs = if (day.isNullOrBlank()) "" else "?day=${URLEncoder.encode(day, "UTF-8")}"
@@ -606,6 +665,25 @@ class MagpieApiClient(
             RouteItem.serializer(),
             getText("/api/gateway/route?id=$id&day=${URLEncoder.encode(day, "UTF-8")}")
         )
+
+    suspend fun getContext(days: Int = 1): ContextResponse =
+        json.decodeFromString(ContextResponse.serializer(), getText("/api/context?days=${days.coerceIn(1, 30)}"))
+
+    suspend fun getContextSession(
+        agent: String,
+        id: String,
+        from: String? = null,
+        to: String? = null,
+    ): ContextSession? {
+        val qs = buildString {
+            append("?agent=").append(URLEncoder.encode(agent, "UTF-8"))
+            append("&id=").append(URLEncoder.encode(id, "UTF-8"))
+            if (!from.isNullOrBlank()) append("&from=").append(URLEncoder.encode(from, "UTF-8"))
+            if (!to.isNullOrBlank()) append("&to=").append(URLEncoder.encode(to, "UTF-8"))
+        }
+        val resp = json.decodeFromString(ContextSessionResponse.serializer(), getText("/api/context/session$qs"))
+        return resp.session
+    }
 
     // ---- /api/caller-keys (*-key suffix!) ----
 

@@ -244,6 +244,15 @@ fun DesktopAuthBrowserDialog(
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             )
             win.setDimAmount(0f)
+            @Suppress("DEPRECATION")
+            win.statusBarColor = AndroidColor.TRANSPARENT
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = AndroidColor.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                win.isStatusBarContrastEnforced = false
+                win.isNavigationBarContrastEnforced = false
+            }
             win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
             win.setGravity(Gravity.TOP or Gravity.START)
             val lp = win.attributes

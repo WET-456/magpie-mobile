@@ -71,7 +71,6 @@ class MagpieDaemonManager(
         .build()
 
     fun hasBundledBun(): Boolean {
-        if (!BuildConfig.HAS_BUN) return false
         val bun = File(context.applicationInfo.nativeLibraryDir, "libmagpie_bun.so")
         return bun.exists() && bun.canExecute()
     }
@@ -168,7 +167,7 @@ class MagpieDaemonManager(
             val gwUrl = "http://127.0.0.1:$gwPort"
             val webUrl = "http://127.0.0.1:$webPort"
             val bunFile = File(context.applicationInfo.nativeLibraryDir, "libmagpie_bun.so")
-            val bunEnabled = BuildConfig.HAS_BUN && bunFile.exists()
+            val bunEnabled = bunFile.exists()
 
             _status.value = DaemonStatus(
                 phase = DaemonPhase.STARTING,

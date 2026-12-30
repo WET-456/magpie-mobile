@@ -464,8 +464,12 @@ data class TraceResponse(
     val seq: Long = 0,
     val routes: List<RouteItem> = emptyList(),
     val totals: TraceTotals = TraceTotals(),
+    val ids: List<Long> = emptyList(),
+    val by: TraceBy? = null,
+    val lifted: Map<String, String> = emptyMap(),
     val mine: Boolean = false,
     val now: String = "",
+    val owners: Int = 0,
 )
 
 @Serializable
@@ -476,30 +480,93 @@ data class TraceTotals(
 )
 
 @Serializable
+data class TraceBy(
+    val pid: Int = 0,
+    val serves: String = "",
+)
+
+@Serializable
 data class RouteHistoryResponse(
     val days: List<String> = emptyList(),
     val routes: List<RouteItem> = emptyList(),
     val cut: Boolean = false,
+    val tallies: List<RouteTally> = emptyList(),
+    val serves: Map<String, ServedProvider>? = null,
+)
+
+@Serializable
+data class RouteTally(
+    val id: String = "",
+    val provider: String = "",
+    val name: String = "",
+    val icon: String = "",
+    val preset: String = "",
+    val who: String = "",
+    val user: String = "",
+    val kind: String = "",
+    val agent: String = "",
+    val plan: String = "",
+    val model: String = "",
+    val routing: String = "",
+    val rank: Int = 0,
+    val tried: Int = 0,
+    val ok: Int = 0,
+    val fails: Map<String, Int> = emptyMap(),
+    val last: Long = 0,
+    val authAt: Long = 0,
+    val models: List<String> = emptyList(),
+    val rest: RouteRest? = null,
+    val restAt: Long = 0,
+    val accountId: String = "",
+)
+
+@Serializable
+data class ServedProvider(
+    val name: String = "",
+    val was: List<String> = emptyList(),
+    val accounts: List<String> = emptyList(),
 )
 
 @Serializable
 data class RouteGroupRef(
     val id: String = "",
+    val ref: String = "",
     val name: String = "",
     val routing: String = "",
+    val affinity: String = "",
+    val auto: Boolean = false,
+    val members: List<String> = emptyList(),
+)
+
+@Serializable
+data class RouteRest(
+    val why: String = "",
+    val status: Int = 0,
+    val until: String = "",
+    val by: String = "",
 )
 
 @Serializable
 data class RouteTry(
     val id: String = "",
     val model: String = "",
+    val effort: String = "",
+    val fast: Boolean = false,
     val start: String = "",
     val done: Boolean = false,
     val status: Int = 0,
     val ms: Long = 0,
     val ttft: Long = 0,
+    val firstText: Long = 0,
+    val flow: Long = 0,
+    val served: String = "",
+    val wire: String = "",
+    val upstream: String = "",
+    val tier: String = "",
     val error: String = "",
     val fail: String = "",
+    val rest: RouteRest? = null,
+    val again: Long = 0,
 )
 
 @Serializable
@@ -507,10 +574,25 @@ data class RouteWeighed(
     val id: String = "",
     val provider: String = "",
     val name: String = "",
+    val icon: String = "",
+    val preset: String = "",
+    val who: String = "",
+    val user: String = "",
+    val kind: String = "",
+    val plan: String = "",
     val model: String = "",
     val routing: String = "",
+    val fallback: Boolean = false,
+    val shared: Boolean = false,
+    val known: Boolean = false,
+    val learns: Boolean = false,
     val used: Double = 0.0,
-    val kind: String = "",
+    val amount: Double = 0.0,
+    val limit: Double = 0.0,
+    val unit: String = "",
+    val balance: Double? = null,
+    val turn: Boolean = false,
+    val rest: RouteRest? = null,
 )
 
 @Serializable
@@ -520,30 +602,100 @@ data class RouteMasked(
 )
 
 @Serializable
+data class RouteUsage(
+    val providerKeyId: String = "",
+    val provider: String = "",
+    val model: String = "",
+    @SerialName("in") val input: Int = 0,
+    val out: Int = 0,
+    @SerialName("cache_read") val cacheRead: Int = 0,
+    @SerialName("cache_write") val cacheWrite: Int = 0,
+    val reasoning: Int = 0,
+    @SerialName("cache_unknown") val cacheUnknown: Boolean = false,
+    val credits: Double? = null,
+)
+
+@Serializable
+data class PromptInfo(
+    val window: Int = 0,
+    val tokens: Int = 0,
+    val counted: Boolean = false,
+    val held: Boolean = false,
+    val turns: Int = 0,
+    val parts: List<PromptPart> = emptyList(),
+)
+
+@Serializable
+data class PromptPart(
+    val kind: String = "",
+    val tokens: Int = 0,
+    val items: List<PromptItem> = emptyList(),
+)
+
+@Serializable
+data class PromptItem(
+    val name: String = "",
+    val tag: String = "",
+    val n: Int = 0,
+    val tokens: Int = 0,
+)
+
+@Serializable
 data class RouteItem(
     val seq: Long = 0,
     val id: Long = 0,
     val time: String = "",
     val agent: String = "",
+    val agentHost: String = "",
+    val callerKey: String = "",
     val callerKeyName: String = "",
+    val client: String = "",
     val clientName: String = "",
+    val session: String = "",
+    val parentSession: String = "",
+    val sessionTitle: String = "",
+    val sub: String = "",
+    val subagentId: String = "",
+    val kind: String = "",
     val model: String = "",
+    val effort: String = "",
+    val tier: String = "",
     val provider: String = "",
     val served: String = "",
+    val swapped: Boolean = false,
+    val routed: Boolean = false,
+    val upstream: String = "",
     val group: RouteGroupRef? = null,
     val order: List<RouteWeighed> = emptyList(),
+    val left: List<RouteWeighed> = emptyList(),
     val tries: List<RouteTry> = emptyList(),
     val masked: RouteMasked? = null,
     val done: Boolean = false,
     val status: Int = 0,
     val error: String = "",
+    val fail: String = "",
+    val canceled: Boolean = false,
     val ms: Long = 0,
     val ttft: Long = 0,
+    val firstText: Long = 0,
+    val flow: Long = 0,
+    val sent: Long = 0,
+    val queued: Long = 0,
+    val phase: String = "",
+    val bytes: Long = 0,
+    val contentAt: Long = 0,
+    val estTok: Int = 0,
+    val liveMs: Long = 0,
     val tokens: Int = 0,
     val out: Int = 0,
     val reasoning: Int = 0,
+    val usage: List<RouteUsage> = emptyList(),
+    val prompt: PromptInfo? = null,
+    val folder: String = "",
     val cost: Double = 0.0,
     val priced: Boolean = false,
+    val unpriced: Int = 0,
+    val alone: Double = 0.0,
 )
 
 // ---- /api/caller-keys ----
@@ -720,6 +872,8 @@ data class SubscriptionQuotaItem(
     val checkinOff: Boolean = false,
     val checkin: CheckinResultItem? = null,
     val windows: List<QuotaWindow> = emptyList(),
+    /** Raw login key from `/api/login/usage` map entries (preserved even if `NamedBy` rewrites `user`). */
+    val accountKey: String = "",
 )
 
 @Serializable

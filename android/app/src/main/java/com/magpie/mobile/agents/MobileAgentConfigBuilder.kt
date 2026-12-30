@@ -63,6 +63,33 @@ object MobileAgentConfigBuilder {
         else -> AgentProtocol.entries
     }
 
+    private fun yamlSingleQuoted(raw: String): String =
+        "'" + raw.replace("'", "''") + "'"
+
+    /**
+     * Generates the `cordis.patch.yml` payload baked inside the exported `dsh-magpie-bridge` `.tgz`
+     * plugin package so DSH Go immediately discovers Magpie's `/v1/models` with zero manual typing.
+     */
+    fun dshBridgePatch(gatewayUrl: String, apiKey: String, defaultModel: String = ""): String {
+        val base = gatewayUrl.trimEnd('/')
+        val key = apiKey.ifBlank { "magpie" }
+        return buildString {
+            appendLine("- insert:")
+            appendLine("    - id: dsh-magpie-bridge")
+            appendLine("      name: 'dsh-magpie-bridge'")
+            appendLine("      config:")
+            appendLine("        displayName: 'Magpie'")
+            appendLine("        baseUrl: ${yamlSingleQuoted("$base/v1")}")
+            appendLine("        apiKey: ${yamlSingleQuoted(key)}")
+            if (defaultModel.isNotBlank()) {
+                appendLine("        defaultModel: ${yamlSingleQuoted(defaultModel)}")
+            }
+            appendLine("        refreshSeconds: 30")
+            appendLine("        firstEventTimeoutMs: 300000")
+            appendLine("        idleTimeoutMs: 180000")
+        }
+    }
+
     /**
      * Exact one-field-per-row copyable parameters matching each client's real UI form & URL normalization.
      */
@@ -101,7 +128,7 @@ object MobileAgentConfigBuilder {
                     AgentProtocol.ANTHROPIC -> Triple("Claude", "$base/v1", "RikkaHub Claude 提供商默认带 /v1 后缀")
                     AgentProtocol.GEMINI -> Triple("Google (Gemini)", "$base/v1beta", "RikkaHub Gemini 提供商默认带 /v1beta 后缀")
                     AgentProtocol.OPENAI_RESPONSES -> Triple("OpenAI (开启 Responses API)", "$base/v1", "开启「使用 Responses API」开关，路径 /responses")
-                    else -> Triple("OpenAI", "$base/v1", "支持下方「保存导入码到相册」免手填一键导入")
+                    else -> Triple("OpenAI", "$base/v1", "支持上方「一键接入」通过导入码免手填导入")
                 }
                 listOf(
                     AgentQuickField("提供商类型", typeName),
@@ -484,10 +511,20 @@ object MobileAgentConfigBuilder {
         gatewayUrl: String,
         apiKey: String,
         protocol: AgentProtocol = AgentProtocol.OPENAI_CHAT,
+        model: String = "",
         uuid: String = UUID.nameUUIDFromBytes("magpie-${protocol.id}".toByteArray(StandardCharsets.UTF_8)).toString(),
     ): String {
         val base = gatewayUrl.trimEnd('/')
         val key = apiKey.ifBlank { "magpie" }
+        val modelsArr = buildJsonArray {
+            if (model.isNotBlank()) {
+                add(buildJsonObject {
+                    put("id", UUID.nameUUIDFromBytes("magpie-model-$model".toByteArray(StandardCharsets.UTF_8)).toString())
+                    put("modelId", model)
+                    put("displayName", model.substringAfterLast('/'))
+                })
+            }
+        }
         val jsonObj = when (protocol) {
             AgentProtocol.ANTHROPIC -> buildJsonObject {
                 put("type", "claude")
@@ -496,7 +533,7 @@ object MobileAgentConfigBuilder {
                 put("name", "Magpie (Claude)")
                 put("apiKey", key)
                 put("baseUrl", "$base/v1")
-                put("models", buildJsonArray {})
+                put("models", modelsArr)
             }
             AgentProtocol.GEMINI -> buildJsonObject {
                 put("type", "google")
@@ -505,7 +542,7 @@ object MobileAgentConfigBuilder {
                 put("name", "Magpie (Gemini)")
                 put("apiKey", key)
                 put("baseUrl", "$base/v1beta")
-                put("models", buildJsonArray {})
+                put("models", modelsArr)
             }
             AgentProtocol.OPENAI_RESPONSES -> buildJsonObject {
                 put("type", "openai")
@@ -517,7 +554,7 @@ object MobileAgentConfigBuilder {
                 put("chatCompletionsPath", "/chat/completions")
                 put("useResponseApi", true)
                 put("responsesPath", "/responses")
-                put("models", buildJsonArray {})
+                put("models", modelsArr)
             }
             else -> buildJsonObject {
                 put("type", "openai")
@@ -529,7 +566,7 @@ object MobileAgentConfigBuilder {
                 put("chatCompletionsPath", "/chat/completions")
                 put("useResponseApi", false)
                 put("responsesPath", "/responses")
-                put("models", buildJsonArray {})
+                put("models", modelsArr)
             }
         }
         val b64 = Base64.getEncoder().encodeToString(jsonObj.toString().toByteArray(StandardCharsets.UTF_8))
@@ -596,7 +633,7 @@ object MobileAgentConfigBuilder {
         model: String = "",
         protocol: AgentProtocol = AgentProtocol.OPENAI_CHAT,
     ): String = when (agentId) {
-        "rikkahub" -> buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+        "rikkahub" -> buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol, model)
         "chatbox" -> buildChatboxDeepLink(gatewayUrl, apiKey, model, protocol)
         else -> {
             val base = gatewayUrl.trimEnd('/')
@@ -623,12 +660,13 @@ object MobileAgentConfigBuilder {
     fun buildKelivoAllProtocolsSharePayload(
         gatewayUrl: String,
         apiKey: String,
+        model: String = "",
     ): String = listOf(
         AgentProtocol.OPENAI_CHAT,
         AgentProtocol.ANTHROPIC,
         AgentProtocol.GEMINI,
     ).joinToString("\n") { proto ->
-        buildRikkaHubSharePayload(gatewayUrl, apiKey, proto)
+        buildRikkaHubSharePayload(gatewayUrl, apiKey, proto, model)
     }
 
     /**

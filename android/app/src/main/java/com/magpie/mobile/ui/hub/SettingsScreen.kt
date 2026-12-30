@@ -158,10 +158,10 @@ fun SettingsScreen(
         }
     }
 
-    val bunText = if (BuildConfig.HAS_BUN && status.hasBun) {
+    val bunText = if (status.hasBun) {
         "Bun ${status.bunVersion.ifBlank { "1.5.0" }}"
     } else {
-        "Lite 纯 Go"
+        "Bun 启动中"
     }
 
     Column(
@@ -181,8 +181,8 @@ fun SettingsScreen(
                 SectionHeaderText("功能")
                 MagpieCard(cornerRadius = 20.dp) {
                     GroupedListRow(
-                        title = "反代插件",
-                        subtitle = "社区订阅反代与纯 Go 中间件",
+                        title = "插件",
+                        subtitle = "订阅与扩展插件 · 中间件 · 工具页面",
                         icon = Icons.Outlined.Extension,
                         trailingText = bunText,
                         onClick = onOpenPlugins,
@@ -431,7 +431,7 @@ fun SettingsScreen(
                 MagpieCard(cornerRadius = 20.dp) {
                     GroupedListRow(
                         title = "内核运行日志",
-                        subtitle = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR}) · ${logs.size} 行",
+                        subtitle = "App ${BuildConfig.VERSION_NAME} · ${logs.size} 行",
                         icon = Icons.Outlined.Terminal,
                         onClick = { showLogsSheet = true },
                     )

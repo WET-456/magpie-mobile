@@ -10,6 +10,7 @@ import com.magpie.mobile.core.MagpieDaemonManager
 import com.magpie.mobile.core.MagpiePreferences
 import com.magpie.mobile.data.MagpieApiClient
 import com.magpie.mobile.data.MagpieUiCache
+import com.magpie.mobile.plugins.PluginCatalogStore
 
 class MagpieApplication : Application(), ImageLoaderFactory {
     lateinit var prefs: MagpiePreferences
@@ -19,6 +20,8 @@ class MagpieApplication : Application(), ImageLoaderFactory {
     lateinit var api: MagpieApiClient
         private set
     lateinit var catalogSync: CatalogSyncCoordinator
+        private set
+    lateinit var pluginCatalog: PluginCatalogStore
         private set
     lateinit var preloader: AppPreloader
         private set
@@ -31,6 +34,7 @@ class MagpieApplication : Application(), ImageLoaderFactory {
         daemon = MagpieDaemonManager(this, prefs)
         api = MagpieApiClient(prefs, daemon)
         catalogSync = CatalogSyncCoordinator(this)
+        pluginCatalog = PluginCatalogStore(uiCache, prefs)
         preloader = AppPreloader(this).apply { start() }
     }
 

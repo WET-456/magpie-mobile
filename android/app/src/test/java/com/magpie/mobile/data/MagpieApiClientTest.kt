@@ -405,15 +405,29 @@ class MagpieApiClientTest {
 
     @Test
     fun accountManagementAndPluginPagesHitExactGoRoutes() = runBlocking {
-        // 1. Login usage & account actions
+        // 1. Login usage (real Go map[user]SubscriptionQuota shape) & refreshAccountQuota (POST ?provider=)
         server.enqueue(
             MockResponse().setBody(
-                """[{"provider":"zcode","user":"user@example.com","plan":"Pro","checkinKey":"zcode:user@example.com","windows":[{"name":"Daily","used":20.0}]}]""",
+                """{"iam::01a2b7b5":{"provider":"codearts","user":"133****7839","plan":"体验版","checkinKey":"codearts:iam::01a2b7b5","windows":[{"name":"总积分","used":97.4,"display":"9 / 350"}]}}""",
             ),
         )
-        val quotas = api.getLoginUsage("zcode")
-        assertEquals("Pro", quotas.single().plan)
-        assertEquals("/api/login/usage?agent=zcode", server.takeRequest().path)
+        val quotas = api.getLoginUsage("codearts")
+        assertEquals(1, quotas.size)
+        assertEquals("iam::01a2b7b5", quotas.single().accountKey)
+        assertEquals("体验版", quotas.single().plan)
+        assertEquals("总积分", quotas.single().windows.single().name)
+        assertEquals("/api/login/usage?agent=codearts", server.takeRequest().path)
+
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"provider":"codearts","user":"iam::01a2b7b5","plan":"体验版","windows":[{"name":"总积分","used":97.4}]}]""",
+            ),
+        )
+        val refreshed = api.refreshAccountQuota("codearts", "iam::01a2b7b5")
+        assertEquals(1, refreshed.size)
+        val refreshReq = server.takeRequest()
+        assertEquals("POST", refreshReq.method)
+        assertEquals("/api/usage/quotas/refresh?provider=codearts&user=iam%3A%3A01a2b7b5", refreshReq.path)
 
         server.enqueue(MockResponse().setBody("""{"providers":[],"presets":[],"plugins":[]}"""))
         api.loginAction(action = "switch", agent = "zcode", user = "user@example.com")

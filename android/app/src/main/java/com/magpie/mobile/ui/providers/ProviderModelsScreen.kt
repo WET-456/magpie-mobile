@@ -37,8 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -79,6 +77,8 @@ import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieMenuAction
+import com.magpie.mobile.ui.components.MagpiePopupMenu
 import com.magpie.mobile.ui.components.MagpieLogoTile
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.PillSearchField
@@ -88,6 +88,7 @@ import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.magpieSwitchColors
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -276,7 +277,15 @@ fun ProviderModelsScreen(
             if (provider?.isSubscription == true) ProviderConfigTab.ACCOUNTS else ProviderConfigTab.MODELS,
         )
     }
-    var loginQuotas by remember(providerId) { mutableStateOf<List<SubscriptionQuotaItem>>(emptyList()) }
+    var loginQuotas by remember(providerId) {
+        mutableStateOf(
+            cache.quotas.filter { q ->
+                q.provider.equals(providerId, ignoreCase = true) ||
+                    q.provider.equals(provider?.account?.agent.orEmpty(), ignoreCase = true)
+            },
+        )
+    }
+    var quotasLoading by remember(providerId) { mutableStateOf(false) }
     var checkingInKey by remember { mutableStateOf<String?>(null) }
     var signInTarget by remember { mutableStateOf<SignInTarget?>(null) }
     var modelQuery by remember { mutableStateOf("") }
@@ -301,10 +310,82 @@ fun ProviderModelsScreen(
     }
 
     val acctAgent = provider?.account?.agent?.ifBlank { provider?.id.orEmpty() }.orEmpty()
+    suspend fun fetchAccountQuotas(forceAllQuotas: Boolean = false) {
+        if (!gatewayReady) return
+        val targetProvider = provider ?: return
+        val agent = targetProvider.account?.agent?.ifBlank { targetProvider.id } ?: targetProvider.id
+        val merged = LinkedHashMap<String, SubscriptionQuotaItem>()
+
+        fun keyOf(q: SubscriptionQuotaItem): String =
+            (q.accountKey.ifBlank { q.user }.ifBlank { q.provider }).lowercase()
+
+        fun mergeQuota(base: SubscriptionQuotaItem?, incoming: SubscriptionQuotaItem): SubscriptionQuotaItem {
+            if (base == null) return incoming
+            return incoming.copy(
+                accountKey = incoming.accountKey.ifBlank { base.accountKey },
+                user = incoming.user.ifBlank { base.user },
+                plan = incoming.plan.ifBlank { base.plan },
+                balance = incoming.balance.ifBlank { base.balance },
+                windows = incoming.windows.ifEmpty { base.windows },
+                error = incoming.error.ifBlank { if (incoming.windows.isEmpty()) base.error else "" },
+                checkin = incoming.checkin ?: base.checkin,
+                checkinKey = incoming.checkinKey.ifBlank { base.checkinKey },
+                checkinBy = incoming.checkinBy.ifBlank { base.checkinBy },
+                checkinOff = if (incoming.checkinKey.isNotBlank()) incoming.checkinOff else base.checkinOff,
+            )
+        }
+
+        // 1. Seed from cached /api/usage/quotas immediately so every provider visible in 限制 shows here too
+        cache.quotas.filter { q ->
+            q.provider.equals(targetProvider.id, ignoreCase = true) ||
+                q.provider.equals(agent, ignoreCase = true) ||
+                q.name.equals(targetProvider.label, ignoreCase = true)
+        }.forEach { q ->
+            val k = keyOf(q)
+            merged[k] = mergeQuota(merged[k], q)
+        }
+
+        // 2. Fetch live /api/login/usage?agent=<agent> (returns map[user]SubscriptionQuota)
+        if (agent.isNotBlank()) {
+            safeSuspendCatching { app.api.getLoginUsage(agent) }
+                .onSuccess { list ->
+                    list.forEach { q ->
+                        val k = keyOf(q)
+                        merged[k] = mergeQuota(merged[k], q)
+                    }
+                }
+        }
+
+        // 3. If still empty/without windows or forced, also read /api/usage/quotas (same endpoint as 用量 → 限制)
+        val missingWindows = merged.isEmpty() || merged.values.all { it.windows.isEmpty() && it.error.isBlank() }
+        if (missingWindows || forceAllQuotas || !cache.quotasLoaded) {
+            safeSuspendCatching { app.api.getQuotas(asked = false) }
+                .onSuccess { all ->
+                    cache.quotas = all
+                    cache.quotasLoaded = true
+                    all.filter { q ->
+                        q.provider.equals(targetProvider.id, ignoreCase = true) ||
+                            q.provider.equals(agent, ignoreCase = true) ||
+                            q.name.equals(targetProvider.label, ignoreCase = true)
+                    }.forEach { q ->
+                        val k = keyOf(q)
+                        merged[k] = mergeQuota(merged[k], q)
+                    }
+                }
+        }
+        loginQuotas = merged.values.toList()
+    }
+
     LaunchedEffect(gatewayReady, providerId, acctAgent) {
         if (!gatewayReady || acctAgent.isBlank()) return@LaunchedEffect
-        safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
-            .onSuccess { loginQuotas = it }
+        quotasLoading = true
+        fetchAccountQuotas()
+        // If plugin usage is still being fetched asynchronously (X-Magpie-Reading: 1), retry once shortly after
+        if (loginQuotas.isEmpty() || loginQuotas.all { it.windows.isEmpty() && it.error.isBlank() }) {
+            delay(1800L)
+            fetchAccountQuotas(forceAllQuotas = true)
+        }
+        quotasLoading = false
     }
 
     val p = provider
@@ -372,89 +453,93 @@ fun ProviderModelsScreen(
                         if (busy) CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
                         else Icon(Icons.Outlined.MoreVert, contentDescription = "更多操作", tint = c.fg2, modifier = Modifier.size(20.dp))
                     }
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        containerColor = c.card,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("连通测速", color = c.fg, fontSize = 13.5.sp) },
-                            leadingIcon = { Icon(Icons.Outlined.NetworkCheck, contentDescription = null, tint = c.fg2, modifier = Modifier.size(18.dp)) },
-                            enabled = gatewayReady && !busy,
-                            onClick = {
-                                showMenu = false
-                                scope.launch {
-                                    busy = true
-                                    safeSuspendCatching { app.api.testProvider(p.id) }
-                                        .onSuccess { r ->
-                                            val allOk = r.results.isNotEmpty() && r.results.all { it.ok }
-                                            val firstOk = r.results.firstOrNull { it.ok }
-                                            val firstErr = r.results.firstOrNull { !it.ok }?.error
-                                            val label = if (allOk) {
-                                                val ms = firstOk?.ms ?: 0L
-                                                if (ms > 0L) "连通正常 · ${ms}ms" else "连通正常"
-                                            } else {
-                                                firstErr?.ifBlank { null } ?: "连接失败"
-                                            }
-                                            testBanner = allOk to label
-                                        }
-                                        .onFailure { testBanner = false to (it.message ?: "测速失败") }
-                                    busy = false
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("刷新模型列表", color = c.fg, fontSize = 13.5.sp) },
-                            leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, tint = c.fg2, modifier = Modifier.size(18.dp)) },
-                            enabled = gatewayReady && !busy,
-                            onClick = {
-                                showMenu = false
-                                scope.launch {
-                                    busy = true
-                                    safeSuspendCatching { app.api.refreshProviderModels(p.id) }
-                                        .onSuccess { r ->
-                                            Toast.makeText(context, "已刷新：共 ${r.count} 个模型", Toast.LENGTH_SHORT).show()
-                                            safeSuspendCatching { app.api.getProviders() }.onSuccess(::applyResponse)
-                                        }
-                                        .onFailure { Toast.makeText(context, "刷新失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                                    busy = false
-                                }
-                            },
-                        )
-                        if (!p.isSubscription || p.balanceURL.isNotBlank()) {
-                            DropdownMenuItem(
-                                text = { Text("查询账户余额", color = c.fg, fontSize = 13.5.sp) },
-                                leadingIcon = { Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = c.fg2, modifier = Modifier.size(18.dp)) },
+                    val menuActions = buildList {
+                        add(
+                            MagpieMenuAction(
+                                label = "连通测速",
+                                icon = Icons.Outlined.NetworkCheck,
                                 enabled = gatewayReady && !busy,
                                 onClick = {
-                                    showMenu = false
                                     scope.launch {
                                         busy = true
-                                        safeSuspendCatching { app.api.checkProviderBalance(p.id) }
-                                            .onSuccess { b ->
-                                                if (b.ok && b.amount.isNotBlank()) {
-                                                    balanceText = b.amount
-                                                    Toast.makeText(context, "余额：${b.amount}", Toast.LENGTH_SHORT).show()
+                                        safeSuspendCatching { app.api.testProvider(p.id) }
+                                            .onSuccess { r ->
+                                                val allOk = r.results.isNotEmpty() && r.results.all { it.ok }
+                                                val firstOk = r.results.firstOrNull { it.ok }
+                                                val firstErr = r.results.firstOrNull { !it.ok }?.error
+                                                val label = if (allOk) {
+                                                    val ms = firstOk?.ms ?: 0L
+                                                    if (ms > 0L) "连通正常 · ${ms}ms" else "连通正常"
                                                 } else {
-                                                    Toast.makeText(context, b.error.ifBlank { "无可查余额" }, Toast.LENGTH_SHORT).show()
+                                                    firstErr?.ifBlank { null } ?: "连接失败"
                                                 }
+                                                testBanner = allOk to label
                                             }
-                                            .onFailure { Toast.makeText(context, "查余额失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                                            .onFailure { testBanner = false to (it.message ?: "测速失败") }
                                         busy = false
                                     }
                                 },
+                            ),
+                        )
+                        add(
+                            MagpieMenuAction(
+                                label = "刷新模型列表",
+                                icon = Icons.Outlined.Refresh,
+                                enabled = gatewayReady && !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        safeSuspendCatching { app.api.refreshProviderModels(p.id) }
+                                            .onSuccess { r ->
+                                                Toast.makeText(context, "已刷新：共 ${r.count} 个模型", Toast.LENGTH_SHORT).show()
+                                                safeSuspendCatching { app.api.getProviders() }.onSuccess(::applyResponse)
+                                            }
+                                            .onFailure { Toast.makeText(context, "刷新失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                                        busy = false
+                                    }
+                                },
+                            ),
+                        )
+                        if (!p.isSubscription || p.balanceURL.isNotBlank()) {
+                            add(
+                                MagpieMenuAction(
+                                    label = "查询账户余额",
+                                    icon = Icons.Outlined.AccountBalanceWallet,
+                                    enabled = gatewayReady && !busy,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            safeSuspendCatching { app.api.checkProviderBalance(p.id) }
+                                                .onSuccess { b ->
+                                                    if (b.ok && b.amount.isNotBlank()) {
+                                                        balanceText = b.amount
+                                                        Toast.makeText(context, "余额：${b.amount}", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(context, b.error.ifBlank { "无可查余额" }, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                .onFailure { Toast.makeText(context, "查余额失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                                            busy = false
+                                        }
+                                    },
+                                ),
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text("移除供应商", color = c.red, fontSize = 13.5.sp) },
-                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.red, modifier = Modifier.size(18.dp)) },
-                            enabled = !busy,
-                            onClick = {
-                                showMenu = false
-                                showDeleteConfirm = true
-                            },
+                        add(
+                            MagpieMenuAction(
+                                label = "移除供应商",
+                                icon = Icons.Outlined.DeleteOutline,
+                                enabled = !busy,
+                                destructive = true,
+                                onClick = { showDeleteConfirm = true },
+                            ),
                         )
                     }
+                    MagpiePopupMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        actions = menuActions,
+                    )
                 }
                 Switch(
                     checked = !p.off,
@@ -539,6 +624,7 @@ fun ProviderModelsScreen(
                     provider = p,
                     pluginSub = pluginSub,
                     loginQuotas = loginQuotas,
+                    quotasLoading = quotasLoading,
                     busy = busy,
                     checkingInKey = checkingInKey,
                     onAddAnotherAccount = {
@@ -553,13 +639,16 @@ fun ProviderModelsScreen(
                         scope.launch {
                             busy = true
                             safeSuspendCatching { app.api.refreshAccountQuota(p.id, user) }
-                            if (acctAgent.isNotBlank()) {
-                                safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
-                                    .onSuccess { loginQuotas = it }
-                            }
+                                .onSuccess { all ->
+                                    if (all.isNotEmpty()) {
+                                        cache.quotas = all
+                                        cache.quotasLoaded = true
+                                    }
+                                }
+                            fetchAccountQuotas(forceAllQuotas = true)
                             safeSuspendCatching { app.api.getProviders() }.onSuccess(::applyResponse)
                             busy = false
-                            Toast.makeText(context, "已刷新账号状态", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已刷新账号额度与状态", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onLoginAction = { action, agent, user, first ->
@@ -570,10 +659,7 @@ fun ProviderModelsScreen(
                             }
                                 .onSuccess { resp ->
                                     applyResponse(resp)
-                                    if (acctAgent.isNotBlank()) {
-                                        safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
-                                            .onSuccess { loginQuotas = it }
-                                    }
+                                    fetchAccountQuotas(forceAllQuotas = true)
                                     val msg = when (action) {
                                         "switch" -> "已切换首选账号"
                                         "on" -> "已启用账号"
@@ -649,15 +735,7 @@ fun ProviderModelsScreen(
                             safeSuspendCatching { app.api.checkinAccount(by, key) }
                                 .onSuccess { r ->
                                     Toast.makeText(context, formatCheckinToast(r, who), Toast.LENGTH_LONG).show()
-                                    if (acctAgent.isNotBlank()) {
-                                        safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
-                                            .onSuccess { loginQuotas = it }
-                                    }
-                                    safeSuspendCatching { app.api.getQuotas(asked = false) }
-                                        .onSuccess {
-                                            app.uiCache.quotas = it
-                                            app.uiCache.quotasLoaded = true
-                                        }
+                                    fetchAccountQuotas(forceAllQuotas = true)
                                 }
                                 .onFailure { Toast.makeText(context, "签到失败：${it.message}", Toast.LENGTH_SHORT).show() }
                             checkingInKey = null
@@ -669,15 +747,7 @@ fun ProviderModelsScreen(
                             safeSuspendCatching { app.api.setAccountDailyCheckin(key, nextOn) }
                                 .onSuccess {
                                     Toast.makeText(context, if (nextOn) "已开启每日自动签到" else "已关闭该账号自动签到", Toast.LENGTH_SHORT).show()
-                                    if (acctAgent.isNotBlank()) {
-                                        safeSuspendCatching { app.api.getLoginUsage(acctAgent) }
-                                            .onSuccess { loginQuotas = it }
-                                    }
-                                    safeSuspendCatching { app.api.getQuotas(asked = false) }
-                                        .onSuccess {
-                                            app.uiCache.quotas = it
-                                            app.uiCache.quotasLoaded = true
-                                        }
+                                    fetchAccountQuotas(forceAllQuotas = true)
                                 }
                                 .onFailure { Toast.makeText(context, "设置失败：${it.message}", Toast.LENGTH_SHORT).show() }
                             busy = false

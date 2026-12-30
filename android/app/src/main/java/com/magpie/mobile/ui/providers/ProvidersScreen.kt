@@ -341,7 +341,7 @@ fun ProvidersScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "支持内置订阅、反代插件订阅与 80+ API Key 预设。",
+                                text = "支持内置订阅、插件订阅与 80+ API Key 预设。",
                                 color = c.muted,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
@@ -448,7 +448,7 @@ fun ProvidersScreen(
                         Icon(Icons.Outlined.Extension, contentDescription = null, tint = c.fg2, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("社区反代订阅插件", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                            Text("社区插件", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                             Text("Kiro · Qoder · WorkBuddy · Cursor · Zed · Factory 等", color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
@@ -735,7 +735,7 @@ private fun AddProviderSheet(
             }
 
             if (pluginSubs.isNotEmpty()) {
-                SectionHeaderText("已安装的反代订阅插件")
+                SectionHeaderText("已安装的订阅插件")
                 MagpieCard(backgroundColor = c.card2, cornerRadius = 14.dp) {
                     pluginSubs.forEachIndexed { idx, sub ->
                         if (idx > 0) MagpieCardDivider(indentStart = 54.dp)
@@ -783,7 +783,7 @@ private fun AddProviderSheet(
                     Icon(Icons.Outlined.Extension, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("安装更多反代订阅插件", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("安装更多社区插件", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text("Kiro · Qoder · WorkBuddy · Cursor · Zed · Factory · MiMo", color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(17.dp))

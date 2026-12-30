@@ -43,6 +43,20 @@ class MagpiePreferences(context: Context) {
     private val _disabledAgentIds = MutableStateFlow(readCsvSet(KEY_DISABLED_AGENTS))
     val disabledAgentIds: StateFlow<Set<String>> = _disabledAgentIds.asStateFlow()
 
+    // Routing screen preferences (account masking, context treemap/grid look, request metric columns).
+    private val _maskAccounts = MutableStateFlow(sp.getBoolean(KEY_ROUTING_MASK, false))
+    val maskAccounts: StateFlow<Boolean> = _maskAccounts.asStateFlow()
+
+    private val _ctxLook = MutableStateFlow(sp.getString(KEY_ROUTING_CTX_LOOK, "map") ?: "map")
+    val ctxLook: StateFlow<String> = _ctxLook.asStateFlow()
+
+    private val _requestMetrics = MutableStateFlow(
+        sp.getString(KEY_ROUTING_METRICS, null)?.let { raw ->
+            raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        } ?: DEFAULT_REQUEST_METRICS,
+    )
+    val requestMetrics: StateFlow<Set<String>> = _requestMetrics.asStateFlow()
+
     var webKey: String
         get() {
             val existing = sp.getString(KEY_WEB_KEY, null)
@@ -133,6 +147,22 @@ class MagpiePreferences(context: Context) {
     fun setShowDesktopAgentPlugins(show: Boolean) {
         sp.edit().putBoolean(KEY_SHOW_DESKTOP_PLUGINS, show).apply()
         _showDesktopAgentPlugins.value = show
+    }
+
+    fun setMaskAccounts(mask: Boolean) {
+        sp.edit().putBoolean(KEY_ROUTING_MASK, mask).apply()
+        _maskAccounts.value = mask
+    }
+
+    fun setCtxLook(look: String) {
+        val norm = if (look == "grid") "grid" else "map"
+        sp.edit().putString(KEY_ROUTING_CTX_LOOK, norm).apply()
+        _ctxLook.value = norm
+    }
+
+    fun setRequestMetrics(metrics: Set<String>) {
+        writeCsvSet(KEY_ROUTING_METRICS, metrics)
+        _requestMetrics.value = metrics
     }
 
     fun setAgentPinned(agentId: String, pinned: Boolean) {
@@ -247,5 +277,10 @@ class MagpiePreferences(context: Context) {
         private const val KEY_PINNED_AGENTS = "pinned_home_agents"
         private const val KEY_DISABLED_AGENTS = "disabled_home_agents"
         private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
+        private const val KEY_ROUTING_MASK = "routing_mask_accounts"
+        private const val KEY_ROUTING_CTX_LOOK = "routing_ctx_look"
+        private const val KEY_ROUTING_METRICS = "routing_request_metrics"
+
+        val DEFAULT_REQUEST_METRICS: Set<String> = setOf("dur", "ttft", "tok", "cache", "speed", "cost")
     }
 }

@@ -1,6 +1,8 @@
 package com.magpie.mobile.ui.onboarding
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,10 +47,10 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Button
@@ -67,10 +70,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -91,6 +96,7 @@ import com.magpie.mobile.core.PreloadState
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.PillBadge
+import com.magpie.mobile.ui.components.SectionHeaderText
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.delay
@@ -400,7 +406,7 @@ private fun IntroPage() {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "基于开源项目 yetone/magpie 打造原生 Android 体验，把模型聚合、订阅反代插件与实时路由完整搬到手机端。",
+            text = "基于开源项目 yetone/magpie 打造原生 Android 体验，把模型聚合、社区插件与实时路由完整搬到手机端。",
             color = c.muted,
             fontSize = 14.sp,
             lineHeight = 20.sp,
@@ -431,41 +437,110 @@ private fun IntroPage() {
 @Composable
 private fun DeveloperAndCommunityPage() {
     val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val haloColor = c.card2
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Top,
     ) {
+        Spacer(Modifier.height(36.dp))
+
+        Box(
+            modifier = Modifier
+                .size(92.dp)
+                .drawBehind {
+                    drawCircle(
+                        color = haloColor,
+                        radius = size.minDimension / 2f + 6.dp.toPx(),
+                    )
+                }
+                .clip(CircleShape)
+                .background(c.card)
+                .border(1.dp, c.line, CircleShape)
+                .padding(3.dp)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.dev_avatar_wet456),
+                contentDescription = "WET-456 头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         Text(
-            text = "开发者与交流群",
+            text = "WET￥%……",
             color = c.fg,
-            fontSize = 25.sp,
+            fontSize = 22.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.5).sp,
+            letterSpacing = (-0.3).sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+
         Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(c.pill)
+                .clickable {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/WET-456")),
+                        )
+                    }
+                }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Code, contentDescription = null, tint = c.fg2, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "@WET-456 · GitHub",
+                color = c.fg2,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = MagpieMono,
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
         Text(
-            text = "以下栏位为开发者介绍与社区交流群预留，后续版本将陆续补充。",
+            text = "Magpie Mobile 开发者",
             color = c.muted,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = 12.5.sp,
         )
-        Spacer(Modifier.height(20.dp))
+
+        Spacer(Modifier.height(28.dp))
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            SectionHeaderText("社区")
+        }
 
         MagpieCard(cornerRadius = 22.dp) {
             PlaceholderInfoRow(
-                icon = Icons.Outlined.PersonOutline,
-                title = "开发者",
+                icon = Icons.Outlined.Forum,
+                title = "交流群",
                 subtitle = "留空待补充",
                 badge = "预留",
             )
             MagpieCardDivider(indentStart = 54.dp)
             PlaceholderInfoRow(
-                icon = Icons.Outlined.Forum,
-                title = "交流群与反馈频道",
-                subtitle = "暂未公开 · 留空待补充",
+                icon = Icons.Outlined.Feedback,
+                title = "反馈频道",
+                subtitle = "留空待补充",
                 badge = "预留",
             )
             MagpieCardDivider(indentStart = 54.dp)
@@ -476,6 +551,8 @@ private fun DeveloperAndCommunityPage() {
                 badge = "开源",
             )
         }
+
+        Spacer(Modifier.height(24.dp))
     }
 }
 

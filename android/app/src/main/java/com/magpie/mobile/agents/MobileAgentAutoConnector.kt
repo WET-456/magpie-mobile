@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 
 enum class AutoConnectMode(val badge: String, val ctaLabel: String) {
+    PLUGIN_BRIDGE("插件接入", "导出桥接插件 (.tgz)"),
     DEEPLINK_WRITE("深链直导", "一键直写 Chatbox"),
     RUN_COMMAND_OR_SAF("自动写入", "一键写入配置"),
     SAF_DIRECT_WRITE("SAF 直写", "一键写入配置"),
@@ -45,14 +46,14 @@ object MobileAgentAutoConnector {
     fun modeFor(agentId: String): AutoConnectMode = when (agentId) {
         "chatbox" -> AutoConnectMode.DEEPLINK_WRITE
         "botdrop", "termux" -> AutoConnectMode.RUN_COMMAND_OR_SAF
-        "dsh-go" -> AutoConnectMode.SAF_DIRECT_WRITE
+        "dsh-go" -> AutoConnectMode.PLUGIN_BRIDGE
         "rikkahub", "kelivo" -> AutoConnectMode.SMART_SHARE_IMPORT
         "cherrystudio" -> AutoConnectMode.DEEPLINK_HANDOFF
         else -> AutoConnectMode.CLIPBOARD_SYNC
     }
 
     fun supportsSafWrite(agentId: String): Boolean =
-        agentId == "dsh-go" || agentId == "botdrop" || agentId == "termux"
+        agentId == "botdrop" || agentId == "termux"
 
     fun safAuthorityFor(agentId: String): String? = when (agentId) {
         "dsh-go" -> "io.github.ccch1mneyyy.dsh_app.documents"
@@ -144,9 +145,9 @@ object MobileAgentAutoConnector {
             "chatbox" -> connectChatbox(context, gatewayUrl, apiKey, model, protocol)
             "botdrop" -> connectBotDrop(context, app, gatewayUrl, apiKey, model, protocol, exposedModels)
             "termux" -> connectTermux(context, app, gatewayUrl, apiKey, model, termuxSub)
-            "dsh-go" -> connectDshGo(context, app, gatewayUrl, apiKey)
+            "dsh-go" -> connectDshGo(context, gatewayUrl, apiKey, model)
             "rikkahub" -> {
-                val payload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+                val payload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol, model)
                 copyToClipboard(context, "RikkaHub ai-provider:v1", payload, "")
                 AutoConnectOutcome(
                     ok = false,
@@ -156,7 +157,7 @@ object MobileAgentAutoConnector {
                 )
             }
             "kelivo" -> {
-                val payload = MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(gatewayUrl, apiKey)
+                val payload = MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(gatewayUrl, apiKey, model)
                 copyToClipboard(context, "Kelivo ai-provider:v1", payload, "")
                 AutoConnectOutcome(
                     ok = false,
@@ -211,9 +212,9 @@ object MobileAgentAutoConnector {
             "chatbox" -> connectChatbox(context, gatewayUrl, apiKey, model, protocol)
             "botdrop" -> connectBotDrop(context, app, gatewayUrl, apiKey, model, protocol, exposedModels)
             "termux" -> connectTermux(context, app, gatewayUrl, apiKey, model, termuxSub)
-            "dsh-go" -> connectDshGo(context, app, gatewayUrl, apiKey)
-            "rikkahub" -> connectRikkaHub(context, agent, gatewayUrl, apiKey, protocol)
-            "kelivo" -> connectKelivo(context, agent, gatewayUrl, apiKey, protocol, kelivoAllProtocols)
+            "dsh-go" -> connectDshGo(context, gatewayUrl, apiKey, model)
+            "rikkahub" -> connectRikkaHub(context, agent, gatewayUrl, apiKey, protocol, model)
+            "kelivo" -> connectKelivo(context, agent, gatewayUrl, apiKey, protocol, kelivoAllProtocols, model)
             "cherrystudio" -> connectCherryStudio(context, agent, gatewayUrl, apiKey, protocol)
             else -> connectCustom(context, gatewayUrl, apiKey, model, protocol)
         }
@@ -462,37 +463,37 @@ object MobileAgentAutoConnector {
 
     private suspend fun connectDshGo(
         context: Context,
-        app: MagpieApplication,
         gatewayUrl: String,
         apiKey: String,
+        model: String,
     ): AutoConnectOutcome {
-        val safUriStr = app.prefs.agentSafTreeUri("dsh-go")
-        if (hasPersistedSafGrant(context, safUriStr)) {
-            val treeUri = Uri.parse(safUriStr)
-            val written = withContext(Dispatchers.IO) {
-                runCatching {
-                    val existing = readTextFromSafTree(context, treeUri, "cordis.patch.yml").orEmpty()
-                    val merged = MobileAgentConfigBuilder.mergeCordisPatchYaml(existing, gatewayUrl, apiKey)
-                    writeTextToSafTree(context, treeUri, "cordis.patch.yml", merged, "text/plain")
-                }.getOrDefault(false)
-            }
-            if (written) {
-                return AutoConnectOutcome(
-                    ok = true,
-                    headline = "已自动同步 dsh-go 配置",
-                    detail = "已通过 DshDocumentsProvider 安全通道合并更新 cordis.patch.yml（含 30 分钟长流式超时）。",
-                )
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = DshBridgePackager.buildTgz(context, gatewayUrl, apiKey, model)
+                DshBridgePackager.exportToDownloads(context, bytes)
+            }.getOrElse { err ->
+                DshExportResult.Failed(err.message ?: "打包插件失败")
             }
         }
-
-        return AutoConnectOutcome(
-            ok = false,
-            needsManual = true,
-            headline = "dsh-go 自动接入未授权",
-            detail = "Android 17+ 禁止直接跨应用写文件；可授权一次 dsh-go 官方文档通道实现永久静默更新，或点击「手动接入」复制地址与 YAML。",
-            needsSafGrant = true,
-            safHint = safHintFor("dsh-go"),
-        )
+        return when (result) {
+            is DshExportResult.Saved -> AutoConnectOutcome(
+                ok = true,
+                headline = "已导出 dsh-go 桥接插件",
+                detail = "已保存至 ${result.displayPath}；在 dsh-go「插件 → 从文件安装」选择该文件即可自动同步全部模型、思考强度与默认模型。",
+            )
+            DshExportResult.NeedsSaf -> AutoConnectOutcome(
+                ok = false,
+                needsManual = true,
+                headline = "请选择保存位置",
+                detail = "点击下方「导出 dsh-go 桥接插件包 (.tgz)」选择保存目录。",
+            )
+            is DshExportResult.Failed -> AutoConnectOutcome(
+                ok = false,
+                needsManual = true,
+                headline = "导出插件包失败",
+                detail = result.message,
+            )
+        }
     }
 
     private suspend fun connectRikkaHub(
@@ -501,8 +502,9 @@ object MobileAgentAutoConnector {
         gatewayUrl: String,
         apiKey: String,
         protocol: AgentProtocol,
+        model: String = "",
     ): AutoConnectOutcome {
-        val payload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+        val payload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol, model)
         copyToClipboard(context, "RikkaHub ai-provider:v1", payload, "")
         val savedGallery = withContext(Dispatchers.IO) {
             saveQrCodeToGallery(context, payload, "Magpie_RikkaHub_${protocol.id}")
@@ -526,14 +528,15 @@ object MobileAgentAutoConnector {
         apiKey: String,
         protocol: AgentProtocol,
         allProtocols: Boolean,
+        model: String = "",
     ): AutoConnectOutcome {
         val payload = if (allProtocols) {
-            MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(gatewayUrl, apiKey)
+            MobileAgentConfigBuilder.buildKelivoAllProtocolsSharePayload(gatewayUrl, apiKey, model)
         } else {
-            MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+            MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol, model)
         }
         copyToClipboard(context, "Kelivo ai-provider:v1", payload, "")
-        val singleQrPayload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol)
+        val singleQrPayload = MobileAgentConfigBuilder.buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol, model)
         val savedGallery = withContext(Dispatchers.IO) {
             saveQrCodeToGallery(context, singleQrPayload, "Magpie_Kelivo_${protocol.id}")
         }

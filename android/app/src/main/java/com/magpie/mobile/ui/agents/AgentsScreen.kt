@@ -48,11 +48,9 @@ import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -93,6 +91,10 @@ import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.agents.AgentConfigSnippet
 import com.magpie.mobile.agents.AgentProtocol
+import com.magpie.mobile.agents.DshBridgePackager
+import com.magpie.mobile.agents.DshExportResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.magpie.mobile.agents.AutoConnectOutcome
 import com.magpie.mobile.agents.DetectedMobileAgent
 import com.magpie.mobile.agents.MobileAgentAutoConnector
@@ -778,8 +780,19 @@ fun AgentsScreen(
                                     app.api.setCallerKeyAlias(keyId, "default", picked)
                                 }
                             }
+                            if (spec.id == "botdrop" || spec.id == "termux") {
+                                val exposed = modelOptions.map { it.id }.filterNot { it.startsWith("group/") }
+                                MobileAgentAutoConnector.silentResyncSafAgent(
+                                    context = context,
+                                    app = app,
+                                    agentId = spec.id,
+                                    gatewayUrl = status.gatewayUrl,
+                                    selectedModel = picked,
+                                    exposedModels = exposed,
+                                )
+                            }
                         }.onSuccess {
-                            Toast.makeText(context, "已绑定 $picked（alias: default）", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已设为 ${spec.name} 默认模型：$picked", Toast.LENGTH_SHORT).show()
                         }.onFailure {
                             Toast.makeText(context, "已本地记录，网关绑定失败: ${it.message}", Toast.LENGTH_SHORT).show()
                         }
@@ -849,7 +862,8 @@ private fun MinimalActiveAgentRow(
                         text = when {
                             isLive -> "已连通本机网关"
                             isSafBound -> "已授权直写 · ${autoMode.badge}"
-                            isSynced -> "已自动写入 · ${autoMode.badge}"
+                            isSynced && spec.id == "dsh-go" -> "已导出插件 · 插件接入"
+                            isSynced -> "已接入 · ${autoMode.badge}"
                             item.isInstalled -> "已安装 · ${autoMode.badge}"
                             else -> autoMode.badge
                         },
@@ -861,12 +875,15 @@ private fun MinimalActiveAgentRow(
                 }
             }
 
+            val isWired = isLive || isSynced || isSafBound
             Surface(
                 shape = CircleShape,
-                color = if (isSynced || isSafBound) c.greenSoft else c.accentSoft,
+                color = if (isWired) c.pill else c.accentSoft,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = !connecting, onClick = onOneTapConnect),
+                    .clickable(enabled = !connecting) {
+                        if (isWired) onDetail() else onOneTapConnect()
+                    },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -877,15 +894,23 @@ private fun MinimalActiveAgentRow(
                         CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.accent, modifier = Modifier.size(12.dp))
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.Bolt,
+                            imageVector = when {
+                                isWired -> Icons.Outlined.Tune
+                                spec.id == "dsh-go" -> Icons.Outlined.Download
+                                else -> Icons.Outlined.Bolt
+                            },
                             contentDescription = null,
-                            tint = if (isSynced || isSafBound) c.green else c.accent,
+                            tint = if (isWired) c.fg2 else c.accent,
                             modifier = Modifier.size(13.5.dp),
                         )
                     }
                     Text(
-                        text = if (isSynced || isSafBound) "一键同步" else "一键接入",
-                        color = if (isSynced || isSafBound) c.green else c.accent,
+                        text = when {
+                            isWired -> "配置"
+                            spec.id == "dsh-go" -> "导出插件"
+                            else -> "一键接入"
+                        },
+                        color = if (isWired) c.fg2 else c.accent,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1127,6 +1152,73 @@ private fun AgentWireSheet(
         }
     }
 
+    var dshExporting by remember(spec.id) { mutableStateOf(false) }
+    var dshExportResult by remember(spec.id) { mutableStateOf<DshExportResult?>(null) }
+    var pendingDshBytes by remember(spec.id) { mutableStateOf<ByteArray?>(null) }
+
+    val dshCreateDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val bytes = pendingDshBytes
+        pendingDshBytes = null
+        if (uri != null && bytes != null) {
+            scope.launch {
+                dshExporting = true
+                val out = withContext(Dispatchers.IO) {
+                    DshBridgePackager.writeToSafUri(context, uri, bytes)
+                }
+                if (out is DshExportResult.Saved) {
+                    app.prefs.setAgentLastSyncedAt(spec.id)
+                }
+                dshExportResult = out
+                dshExporting = false
+            }
+        }
+    }
+
+    fun exportDshBridgePlugin() {
+        if (dshExporting) return
+        scope.launch {
+            dshExporting = true
+            dshExportResult = null
+            var key = callerKey
+            if (key.isBlank() && status.phase == DaemonPhase.RUNNING) {
+                runCatching { app.api.ensureCallerKeyForAgent(spec.id, spec.name) }
+                    .onSuccess { (_, secret) ->
+                        if (secret.isNotBlank()) {
+                            callerKey = secret
+                            key = secret
+                        }
+                    }
+            }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = DshBridgePackager.buildTgz(
+                        context = context,
+                        gatewayUrl = status.gatewayUrl,
+                        apiKey = key.ifBlank { "magpie" },
+                        defaultModel = effectiveModel,
+                    )
+                    bytes to DshBridgePackager.exportToDownloads(context, bytes)
+                }
+            }
+            res.onSuccess { (bytes, out) ->
+                if (out is DshExportResult.NeedsSaf) {
+                    pendingDshBytes = bytes
+                    dshCreateDocLauncher.launch(DshBridgePackager.FILE_NAME)
+                } else {
+                    if (out is DshExportResult.Saved) {
+                        app.prefs.setAgentLastSyncedAt(spec.id)
+                    }
+                    dshExportResult = out
+                }
+            }.onFailure { err ->
+                dshExportResult = DshExportResult.Failed(err.message ?: "打包插件失败")
+            }
+            dshExporting = false
+        }
+    }
+
     LaunchedEffect(spec.id, status.phase) {
         var k = callerKey
         if (k.isBlank() && status.phase == DaemonPhase.RUNNING) {
@@ -1164,17 +1256,6 @@ private fun AgentWireSheet(
             protocol = protocol,
         )
     }
-    val baseSnippets = remember(spec.id, status.gatewayUrl, effectiveKey, effectiveModel, termuxSub, protocol) {
-        MobileAgentConfigBuilder.buildSnippets(
-            agentId = spec.id,
-            gatewayUrl = status.gatewayUrl,
-            apiKey = effectiveKey,
-            model = effectiveModel,
-            termuxSub = termuxSub,
-            protocol = protocol,
-        )
-    }
-    val allSnippets = generatedSnippets ?: baseSnippets
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1355,17 +1436,16 @@ private fun AgentWireSheet(
 
                     Text(
                         text = when (spec.id) {
-                            "chatbox" -> "无需手填：通过 chatbox://provider/import 直接把网关地址、专属密钥与模型写入 Chatbox。"
-                            "dsh-go" -> if (safBound) "已授权 dsh-go 文件通道：点击直接合并写入 cordis.patch.yml，不覆盖你的其他插件。"
-                                else "支持通过 dsh-go 原生文件通道（SAF）授权一次后自动合并写入 cordis.patch.yml，也可直达模型渠道页。"
+                            "chatbox" -> "无需手填：通过 chatbox://provider/import 直接把网关地址、专属密钥与默认模型写入 Chatbox。"
+                            "dsh-go" -> "默认通过零依赖 dsh-magpie-bridge 插件接入（完整导入思考强度、上下文与多模态参数，并自动跟随当前默认模型，兼容 Android 17+）。"
                             "botdrop" -> if (safBound) "已授权 BotDrop 目录：点击直接合并写入 ~/.openclaw/openclaw.json（models.mode=merge）。"
                                 else "优先通过 app.botdrop.RUN_COMMAND 自动写入 ~/.openclaw/openclaw.json，也支持 SAF 目录直写。"
                             "termux" -> if (safBound) "已授权 Termux 目录：点击调用 Magpie 生成 ${termuxSub.label} 配置并直接落盘。"
                                 else "调用 Magpie 原生配置生成，通过 com.termux.RUN_COMMAND 或 SAF 目录一键写入 ${termuxSub.label}。"
-                            "rikkahub" -> "一键签发专属密钥、生成 ai-provider:v1 导入串入剪贴板、保存二维码至相册并自动打开 RikkaHub。"
-                            "kelivo" -> "一键生成 Kelivo 原生 ai-provider:v1 多协议导入串（一次导入 OpenAI + Claude + Gemini）并打开 Kelivo。"
+                            "rikkahub" -> "一键签发专属密钥、生成含默认模型的 ai-provider:v1 导入串入剪贴板、保存二维码至相册并自动打开 RikkaHub。"
+                            "kelivo" -> "一键生成 Kelivo 原生 ai-provider:v1 多协议导入串（一次导入 OpenAI + Claude + Gemini 与默认模型）并打开 Kelivo。"
                             "cherrystudio" -> "一键签发专属密钥入剪贴板并拉起 Cherry Studio，粘贴后自动拉取全部模型。"
-                            else -> "一键签发专属密钥并复制全协议环境变量。"
+                            else -> "一键签发专属密钥并复制接入参数。"
                         },
                         color = c.muted,
                         fontSize = 12.sp,
@@ -1391,45 +1471,69 @@ private fun AgentWireSheet(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                executeAutoConnect()
-                                if (lastOutcome?.needsSafGrant == true) {
-                                    Toast.makeText(
-                                        context,
-                                        lastOutcome?.safHint.orEmpty().ifBlank { "请在下一步选择目标应用主目录" },
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                    runCatching {
-                                        sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id))
+                    if (spec.id == "dsh-go") {
+                        Button(
+                            onClick = { exportDshBridgePlugin() },
+                            enabled = !dshExporting && status.phase == DaemonPhase.RUNNING,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                        ) {
+                            if (dshExporting) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (dshExporting) "正在打包桥接插件…" else "导出 dsh-go 桥接插件包 (.tgz)",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    executeAutoConnect()
+                                    if (lastOutcome?.needsSafGrant == true) {
+                                        Toast.makeText(
+                                            context,
+                                            lastOutcome?.safHint.orEmpty().ifBlank { "请在下一步选择目标应用主目录" },
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        runCatching {
+                                            sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id))
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        enabled = !autoConnecting && status.phase == DaemonPhase.RUNNING,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                    ) {
-                        if (autoConnecting) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                autoConnecting -> "正在自动写入…"
-                                spec.id == "termux" -> "一键自动写入 ${termuxSub.label}"
-                                safBound -> "一键静默更新 ${spec.name} 配置"
-                                else -> autoMode.ctaLabel
                             },
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                            enabled = !autoConnecting && status.phase == DaemonPhase.RUNNING,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                        ) {
+                            if (autoConnecting) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    autoConnecting -> "正在自动写入…"
+                                    spec.id == "termux" -> "一键自动写入 ${termuxSub.label}"
+                                    safBound -> "一键静默更新 ${spec.name} 配置"
+                                    else -> autoMode.ctaLabel
+                                },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
 
                     // Secondary actions row (SAF re-bind / Deep links / Launch app)
@@ -1488,7 +1592,10 @@ private fun AgentWireSheet(
                                 Spacer(Modifier.width(5.dp))
                                 Text("查看导入二维码", fontSize = 12.sp, maxLines = 1)
                             }
-                        } else if (detected.isInstalled && !detected.installedPackage.isNullOrBlank()) {
+                        }
+                        if (detected.isInstalled && !detected.installedPackage.isNullOrBlank() &&
+                            (spec.id == "dsh-go" || (primaryDeepLink == null && spec.id != "rikkahub" && spec.id != "kelivo"))
+                        ) {
                             OutlinedButton(
                                 onClick = { MobileAgentCatalog.launchApp(context, detected.installedPackage) },
                                 shape = RoundedCornerShape(12.dp),
@@ -1497,8 +1604,62 @@ private fun AgentWireSheet(
                             ) {
                                 Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("启动 ${spec.name}", fontSize = 12.sp, maxLines = 1)
+                                Text("打开 ${spec.name}", fontSize = 12.sp, maxLines = 1)
                             }
+                        }
+                    }
+
+                    dshExportResult?.let { out ->
+                        when (out) {
+                            is DshExportResult.Saved -> {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = c.greenSoft,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "已保存：${out.displayPath}",
+                                            color = c.green,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "在 dsh-go 打开「插件 → 从文件安装」选择该文件即可，安装后模型自动同步至 Magpie 渠道（密钥仅限本机网关，可随时在网关页轮换）。",
+                                            color = c.fg2,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.sp,
+                                        )
+                                        if (detected.isInstalled && !detected.installedPackage.isNullOrBlank()) {
+                                            OutlinedButton(
+                                                onClick = { MobileAgentCatalog.launchApp(context, detected.installedPackage) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(32.dp),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("打开 dsh-go", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            is DshExportResult.Failed -> {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = c.redSoft,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = out.message,
+                                        color = c.red,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                            }
+                            DshExportResult.NeedsSaf -> Unit
                         }
                     }
 
@@ -1527,7 +1688,7 @@ private fun AgentWireSheet(
                 }
             }
 
-            // Collapsible manual fields & raw snippets (hidden by default so 1-tap flow stays clean!)
+            // Collapsible manual parameters (clean per-field copy table only — no redundant 方式一/方式二 blocks)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = c.card2,
@@ -1543,7 +1704,7 @@ private fun AgentWireSheet(
                     Icon(Icons.Outlined.Code, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (showManualAdvanced) "收起手动参数与配置文件" else "展开手动参数与配置文件（备用）",
+                        text = if (showManualAdvanced) "收起接入参数" else "展开接入参数",
                         color = c.fg2,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -1676,66 +1837,48 @@ private fun AgentWireSheet(
                             Text("预览网关生成文件", fontSize = 12.sp)
                         }
                     }
-                }
-
-                // Full config snippets & scripts
-                allSnippets.forEach { snippet ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = c.card2,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = snippet.title,
-                                    color = c.fg,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                IconButton(
-                                    onClick = { copyToClipboard(context, snippet.title, snippet.content) },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
+                    // Only show gateway-generated config previews when explicitly requested for Termux CLI
+                    generatedSnippets.orEmpty().forEach { snippet ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = c.card2,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = snippet.title,
+                                        color = c.fg,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    IconButton(
+                                        onClick = { copyToClipboard(context, snippet.title, snippet.content) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(15.dp))
+                                    }
                                 }
-                                IconButton(
-                                    onClick = {
-                                        val send = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, snippet.content)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        runCatching { context.startActivity(Intent.createChooser(send, snippet.title)) }
-                                    },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Share, contentDescription = "分享", tint = c.fg2, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.bg)
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp),
-                            ) {
-                                Text(
-                                    text = snippet.content,
-                                    color = c.fg,
-                                    fontSize = 11.5.sp,
-                                    fontFamily = MagpieMono,
-                                    lineHeight = 17.sp,
-                                )
-                            }
-                            if (snippet.note.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text(snippet.note, color = c.muted, fontSize = 11.5.sp, lineHeight = 16.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.bg)
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = snippet.content,
+                                        color = c.fg,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = MagpieMono,
+                                        lineHeight = 17.sp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1743,8 +1886,8 @@ private fun AgentWireSheet(
             }
 
             if (spec.id == "rikkahub") {
-                val rikkaPayload = remember(status.gatewayUrl, effectiveKey, protocol) {
-                    MobileAgentConfigBuilder.buildRikkaHubSharePayload(status.gatewayUrl, effectiveKey, protocol)
+                val rikkaPayload = remember(status.gatewayUrl, effectiveKey, protocol, effectiveModel) {
+                    MobileAgentConfigBuilder.buildRikkaHubSharePayload(status.gatewayUrl, effectiveKey, protocol, effectiveModel)
                 }
                 TextButton(
                     onClick = {

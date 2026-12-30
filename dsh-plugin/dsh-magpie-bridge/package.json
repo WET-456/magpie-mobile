@@ -1,0 +1,62 @@
+{
+  "name": "dsh-magpie-bridge",
+  "version": "0.2.0",
+  "description": "Lightweight Cordis bridge plugin connecting DSH Go directly to your local Magpie Mobile gateway (/v1/models + streaming chat).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "dsh-go",
+    "magpie",
+    "llm"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "Magpie 桥接",
+      "en": "Magpie Bridge"
+    },
+    "icon": "server",
+    "contributes": {
+      "panels": [
+        {
+          "id": "magpie-bridge",
+          "title": {
+            "zh": "Magpie",
+            "en": "Magpie"
+          },
+          "icon": "server",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -13,7 +13,9 @@ import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -23,17 +25,23 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +53,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -71,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -87,20 +98,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.graphics.drawable.toBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -224,11 +245,14 @@ fun MagpieCard(
 }
 
 @Composable
-fun MagpieCardDivider(indentStart: Dp = 0.dp) {
+fun MagpieCardDivider(
+    indentStart: Dp = 0.dp,
+    indentEnd: Dp = 0.dp,
+) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = indentStart),
+        modifier = Modifier.padding(start = indentStart, end = indentEnd),
         color = MagpieTheme.colors.line2,
-        thickness = 0.7.dp,
+        thickness = 0.6.dp,
     )
 }
 
@@ -541,32 +565,6 @@ fun MobileAgentIcon(
                 modifier = Modifier.size(size * 0.48f),
             )
         }
-    }
-}
-
-/**
- * Monogram tile in the same rounded-square `pm-logo` language as [MagpieLogoTile].
- */
-@Composable
-fun MonogramBadge(
-    text: String,
-    accent: Color,
-    size: Dp = 36.dp,
-) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape((size.value * 0.28f).dp))
-            .background(accent.copy(alpha = 0.14f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text.take(2).uppercase(),
-            color = accent,
-            fontSize = (size.value * 0.34f).sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = MagpieMono,
-        )
     }
 }
 
@@ -1082,5 +1080,175 @@ fun formatCost(cost: Double, currency: String = "usd"): String {
         cost == 0.0 -> "${sym}0.00"
         cost < 0.01 -> "${sym}%.4f".format(cost)
         else -> "${sym}%.2f".format(cost)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Expressive floating popover menu (replaces boxy Material DropdownMenu)
+// ---------------------------------------------------------------------------------------------
+
+@Immutable
+data class MagpieMenuAction(
+    val label: String,
+    val icon: ImageVector,
+    val enabled: Boolean = true,
+    val destructive: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+@Composable
+fun MagpiePopupMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    actions: List<MagpieMenuAction>,
+    modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset(0.dp, 6.dp),
+    minWidth: Dp = 196.dp,
+    maxWidth: Dp = 264.dp,
+) {
+    val transitionState = remember { MutableTransitionState(false) }
+    transitionState.targetState = expanded
+    if (!transitionState.currentState && !transitionState.targetState) return
+
+    val c = MagpieTheme.colors
+    val density = LocalDensity.current
+    val positionProvider = remember(offset, density) {
+        val offsetPxX = with(density) { offset.x.roundToPx() }
+        val offsetPxY = with(density) { offset.y.roundToPx() }
+        val marginPx = with(density) { 12.dp.roundToPx() }
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val rawX = if (layoutDirection == LayoutDirection.Ltr) {
+                    anchorBounds.right - popupContentSize.width + offsetPxX
+                } else {
+                    anchorBounds.left - offsetPxX
+                }
+                val x = rawX.coerceIn(marginPx, (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx))
+                val belowY = anchorBounds.bottom + offsetPxY
+                val aboveY = anchorBounds.top - popupContentSize.height - offsetPxY
+                val y = if (belowY + popupContentSize.height + marginPx <= windowSize.height || aboveY < marginPx) {
+                    belowY.coerceIn(marginPx, (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx))
+                } else {
+                    aboveY
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(18.dp)
+    val surfaceBg = if (c.isDark) c.card2 else c.card
+    val normalActions = actions.filterNot { it.destructive }
+    val destructiveActions = actions.filter { it.destructive }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+    ) {
+        AnimatedVisibility(
+            visibleState = transitionState,
+            enter = scaleIn(
+                initialScale = 0.92f,
+                transformOrigin = TransformOrigin(1f, 0f),
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 900f),
+            ) + fadeIn(animationSpec = tween(110)),
+            exit = scaleOut(
+                targetScale = 0.96f,
+                transformOrigin = TransformOrigin(1f, 0f),
+                animationSpec = tween(90),
+            ) + fadeOut(animationSpec = tween(90)),
+        ) {
+            Column(
+                modifier = modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = minWidth, max = maxWidth)
+                    .shadow(
+                        elevation = if (c.isDark) 18.dp else 14.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.06f),
+                        spotColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.10f),
+                    )
+                    .clip(shape)
+                    .background(surfaceBg)
+                    .border(0.75.dp, c.line, shape)
+                    .padding(6.dp),
+            ) {
+                normalActions.forEach { item ->
+                    MagpiePopupMenuRow(item = item, onDismissRequest = onDismissRequest)
+                }
+                if (normalActions.isNotEmpty() && destructiveActions.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        thickness = 0.7.dp,
+                        color = c.line2,
+                    )
+                }
+                destructiveActions.forEach { item ->
+                    MagpiePopupMenuRow(item = item, onDismissRequest = onDismissRequest)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MagpiePopupMenuRow(
+    item: MagpieMenuAction,
+    onDismissRequest: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val iconPillBg = if (item.destructive) c.redSoft else c.pill
+    val iconTint = if (item.destructive) c.red else c.fg2
+    val labelColor = if (item.destructive) c.red else c.fg
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (pressed && item.enabled) c.pill else Color.Transparent)
+            .alpha(if (item.enabled) 1f else 0.38f)
+            .clickable(
+                enabled = item.enabled,
+                interactionSource = interactionSource,
+                indication = null,
+            ) {
+                onDismissRequest()
+                item.onClick()
+            }
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(iconPillBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = item.label,
+            color = labelColor,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

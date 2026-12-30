@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -99,6 +100,7 @@ internal fun ProviderAccountsTabBody(
     provider: ProviderItem,
     pluginSub: PluginSubItem?,
     loginQuotas: List<SubscriptionQuotaItem>,
+    quotasLoading: Boolean = false,
     busy: Boolean,
     checkingInKey: String?,
     onAddAnotherAccount: () -> Unit,
@@ -199,16 +201,21 @@ internal fun ProviderAccountsTabBody(
                         }
                     } else {
                         logins.forEachIndexed { idx, login ->
-                            if (idx > 0) MagpieCardDivider(indentStart = 14.dp)
+                            if (idx > 0) MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
                             val keyLower = login.user.lowercase()
                             val shownName = provider.accountNames[keyLower]?.takeIf { it.isNotBlank() }
                                 ?: provider.accountUsers[keyLower]?.takeIf { it.isNotBlank() }
                                 ?: provider.accountSeats[keyLower]?.takeIf { it.isNotBlank() }
                                 ?: login.user
                             val matchedQuota = loginQuotas.firstOrNull { q ->
-                                q.user.equals(login.user, ignoreCase = true) ||
+                                (q.accountKey.isNotBlank() && q.accountKey.equals(login.user, ignoreCase = true)) ||
+                                    q.user.equals(login.user, ignoreCase = true) ||
                                     q.user.equals(shownName, ignoreCase = true) ||
-                                    (logins.size == 1 && (q.provider == provider.id || q.provider == agentId))
+                                    (logins.size == 1 && (
+                                        q.provider.equals(provider.id, ignoreCase = true) ||
+                                            q.provider.equals(agentId, ignoreCase = true) ||
+                                            q.name.equals(provider.label, ignoreCase = true)
+                                        ))
                             }
                             val ownConc = provider.accountConcurrency[keyLower] ?: 0
                             val effectiveConc = when {
@@ -224,6 +231,7 @@ internal fun ProviderAccountsTabBody(
                                 login = login,
                                 shownName = shownName,
                                 quota = matchedQuota,
+                                quotasLoading = quotasLoading,
                                 concurrency = effectiveConc,
                                 capPct = capPct,
                                 isUsing = isUsing,
@@ -265,7 +273,7 @@ internal fun ProviderAccountsTabBody(
 
                     // Bottom "+ 添加另一个 <供应商> 账号" row — mirrors Desktop Magpie ZCode modal!
                     if (pluginSub?.single != true || logins.isEmpty()) {
-                        MagpieCardDivider(indentStart = 14.dp)
+                        MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -357,7 +365,7 @@ internal fun ProviderAccountsTabBody(
                         }
                     } else {
                         keys.forEachIndexed { idx, item ->
-                            if (idx > 0) MagpieCardDivider(indentStart = 14.dp)
+                            if (idx > 0) MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
                             val ownConc = provider.accountConcurrency[item.id] ?: 0
                             ApiKeyEntryRow(
                                 item = item,
@@ -376,7 +384,7 @@ internal fun ProviderAccountsTabBody(
                         }
                     }
 
-                    MagpieCardDivider(indentStart = 14.dp)
+                    MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -390,7 +398,7 @@ internal fun ProviderAccountsTabBody(
                     }
 
                     if (provider.takesCheckin) {
-                        MagpieCardDivider(indentStart = 14.dp)
+                        MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -626,6 +634,7 @@ private fun AccountEntryRow(
     login: ProviderLoginItem,
     shownName: String,
     quota: SubscriptionQuotaItem?,
+    quotasLoading: Boolean = false,
     concurrency: Int,
     capPct: Double,
     isUsing: Boolean,
@@ -650,8 +659,8 @@ private fun AccountEntryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         // Line 1: [✓] Name · Plan · Balance  |  Status/Switch (single crisp flat row!)
         Row(
@@ -719,7 +728,7 @@ private fun AccountEntryRow(
             }
         }
 
-        // Line 2 (only if error or quota windows exist): flat single-line quota bar(s)
+        // Line 2: Account quota windows (same rich details as 用量 → 限制) & check-in status
         val statusError = login.lapsed.ifBlank { quota?.error.orEmpty() }
         if (statusError.isNotBlank()) {
             Text(
@@ -735,14 +744,42 @@ private fun AccountEntryRow(
                     .background(c.amberSoft)
                     .padding(horizontal = 9.dp, vertical = 5.dp),
             )
-        } else if (quota != null && quota.windows.isNotEmpty()) {
+        }
+        if (quota != null && (quota.windows.isNotEmpty() || (quota.checkin != null && quota.checkin.outcome.isNotBlank()))) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 33.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(start = 33.dp, end = 36.dp)
+                    .widthIn(max = 264.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                quota.windows.take(3).forEach { w ->
+                val ci = quota.checkin
+                if (ci != null && ci.outcome.isNotBlank()) {
+                    val ciLine = buildString {
+                        when (ci.outcome) {
+                            "claimed", "done" -> {
+                                append("今日已签到")
+                                if (ci.credit.isNotBlank()) append(" +${ci.credit}")
+                                if (ci.streak > 0) append(" · 连签 ${ci.streak} 天")
+                            }
+                            "ineligible" -> append("暂不符合签到条件")
+                            "inactive" -> append("暂无签到活动")
+                            "captcha" -> append("需验证码手动签到")
+                            "own-app" -> append("需在官方 App 内签到")
+                            else -> append(ci.msg.ifBlank { "签到状态：${ci.outcome}" })
+                        }
+                    }
+                    Text(
+                        text = ciLine,
+                        color = if (checkedToday) c.green else c.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                quota.windows.forEach { w ->
                     val meter = QuotaPaceMath.compute(w)
                     val pct = meter.remainingPercent.toInt().coerceIn(0, 100)
                     val qColor = when {
@@ -750,57 +787,68 @@ private fun AccountEntryRow(
                         pct <= 25 -> c.amber
                         else -> c.quotaFill
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Text(
-                            text = w.name.ifBlank { "额度" },
-                            color = c.muted,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(64.dp),
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = w.name.ifBlank { "额度" },
+                                color = c.fg2,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = meter.rightLabel,
+                                color = c.fg,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = MagpieMono,
+                                maxLines = 1,
+                            )
+                        }
                         if (!meter.isTextOnly) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(6.dp)
+                                    .fillMaxWidth()
+                                    .height(4.dp)
                                     .clip(CircleShape)
                                     .background(c.quotaTrack),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
-                                        .fillMaxWidth((pct / 100f).coerceIn(0.04f, 1f))
+                                        .fillMaxWidth((pct / 100f).coerceIn(0.03f, 1f))
                                         .clip(CircleShape)
                                         .background(qColor),
                                 )
                             }
-                        } else {
-                            Spacer(Modifier.weight(1f))
                         }
-                        Text(
-                            text = meter.rightLabel,
-                            color = c.fg2,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = MagpieMono,
-                            maxLines = 1,
-                        )
                         if (meter.resetCaptionZh.isNotBlank()) {
                             Text(
-                                text = meter.resetCaptionZh.removePrefix("重置 "),
-                                color = c.faint,
+                                text = "↻ ${meter.resetCaptionZh}",
+                                color = c.muted,
                                 fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
+        } else if (quotasLoading) {
+            Text(
+                text = "正在读取账号额度…",
+                color = c.muted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.padding(start = 33.dp),
+            )
         }
 
         // Line 3: Single flat horizontal-scroll action bar (NEVER multi-line wrapped!)

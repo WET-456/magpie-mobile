@@ -24,10 +24,12 @@ android {
         applicationId = "com.magpie.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    sourceSets["main"].assets.srcDir("$rootDir/../dsh-plugin")
 
     signingConfigs {
         val storePath = signingProp("MAGPIE_KEYSTORE_PATH", "storeFile")
@@ -44,22 +46,6 @@ android {
                 enableV2Signing = true
                 enableV3Signing = true
             }
-        }
-    }
-
-    flavorDimensions += "runtime"
-    productFlavors {
-        create("full") {
-            dimension = "runtime"
-            isDefault = true
-            buildConfigField("Boolean", "HAS_BUN", "true")
-            resValue("string", "app_name", "Magpie")
-        }
-        create("lite") {
-            dimension = "runtime"
-            applicationIdSuffix = ".lite"
-            buildConfigField("Boolean", "HAS_BUN", "false")
-            resValue("string", "app_name", "Magpie Lite")
         }
     }
 
