@@ -9,9 +9,9 @@
 **统一管理你的订阅、中转站与 API Key，在本机暴露标准 OpenAI / Anthropic / Gemini `/v1` 网关。**<br>
 **专为手机重构的 Material 3 Expressive 原生体验 · 手机端 Agent 一键自动接入 · 社区插件排行榜 · 实时动态路由舞台。**
 
-[![Release](https://img.shields.io/github/v/release/zhsngchaojing-svg/magpie-mobile?label=Release&color=111111)](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest)
-[![Stars](https://img.shields.io/github/stars/zhsngchaojing-svg/magpie-mobile?style=flat&color=111111)](https://github.com/zhsngchaojing-svg/magpie-mobile/stargazers)
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest)
+[![Release](https://img.shields.io/github/v/release/WET-456/magpie-mobile?label=Release&color=111111)](https://github.com/WET-456/magpie-mobile/releases/latest)
+[![Stars](https://img.shields.io/github/stars/WET-456/magpie-mobile?style=flat&color=111111)](https://github.com/WET-456/magpie-mobile/stargazers)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)](https://github.com/WET-456/magpie-mobile/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-7F52FF?logo=kotlin&logoColor=white)](#技术架构)
 [![Upstream](https://img.shields.io/badge/Upstream-yetone%2Fmagpie-0A66C2)](https://github.com/yetone/magpie)
 [![License](https://img.shields.io/badge/License-MIT-111111)](LICENSE)
@@ -19,7 +19,7 @@
 > **如果 Magpie Mobile 对你有帮助，请点击右上角点亮一颗 ⭐ Star！**<br>
 > 你的每一颗 Star 都是持续跟进上游 Magpie 更新、适配更多手机 Agent 与插件的最大动力 🙏
 
-[立即下载正式版 APK](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest) · [核心特性](#核心特性) · [Full 与 Lite 版本对比](#full-与-lite-版本对比) · [支持的手机端 Agent](#支持的手机端-agent) · [本地构建](#本地构建) · [致谢上游](#致谢与说明)
+[立即下载正式版 APK](https://github.com/WET-456/magpie-mobile/releases/latest) · [核心特性](#核心特性) · [Full 与 Lite 版本对比](#full-与-lite-版本对比) · [支持的手机端 Agent](#支持的手机端-agent) · [本地构建](#本地构建) · [致谢上游](#致谢与说明)
 
 </div>
 
@@ -66,7 +66,7 @@
 
 ## Full 与 Lite 版本对比
 
-前往 [Releases 页面](https://github.com/zhsngchaojing-svg/magpie-mobile/releases/latest) 按需下载正式签名安装包：
+前往 [Releases 页面](https://github.com/WET-456/magpie-mobile/releases/latest) 按需下载正式签名安装包：
 
 | 对比项 | **Full 完整版** (`com.magpie.mobile`) | **Lite 轻量版** (`com.magpie.mobile.lite`) |
 | --- | --- | --- |
@@ -164,6 +164,6 @@ cd android
 
 **觉得好用？顺手点一个 ⭐ Star 支持一下吧！**
 
-[![Star this repo](https://img.shields.io/badge/⭐%20给项目点颗%20Star-magpie--mobile-111111?style=for-the-badge)](https://github.com/zhsngchaojing-svg/magpie-mobile)
+[![Star this repo](https://img.shields.io/badge/⭐%20给项目点颗%20Star-magpie--mobile-111111?style=for-the-badge)](https://github.com/WET-456/magpie-mobile)
 
 </div>
