@@ -1,10 +1,6 @@
 package com.magpie.mobile.ui.hub
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,10 +31,8 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -60,7 +54,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,7 +63,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,13 +70,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,15 +83,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.magpie.mobile.BuildConfig
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
 import com.magpie.mobile.core.KeepAliveHelper
 import com.magpie.mobile.core.MagpieForegroundService
-import com.magpie.mobile.core.WallpaperStorage
 import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.core.ThemeMode
 import com.magpie.mobile.data.DavSyncView
@@ -121,14 +106,12 @@ import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
-import kotlin.math.roundToInt
 
 /**
  * Orca / T3 Code style minimal grouped Settings hub (100% native, zero WebView):
  * - Core module links (Plugins, Routing, Masking, Gateway/LAN)
  * - Appearance, Hardened Keep-Alive / OEM Auto-Start, Port, Native WebDAV/S3 Sync, Encrypted Backup & Live Logs
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     app: MagpieApplication,
@@ -147,9 +130,6 @@ fun SettingsScreen(
 
     val themeMode by app.prefs.themeMode.collectAsState()
     val accentHex by app.prefs.accentHex.collectAsState()
-    val wallpaperVersion by app.prefs.wallpaperVersion.collectAsState()
-    val wallpaperShow by app.prefs.wallpaperShow.collectAsState()
-    val wallpaperOff by app.prefs.wallpaperOff.collectAsState()
     val autoCheckUpdate by app.prefs.autoCheckAppUpdate.collectAsState()
     val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
     val updateIntervalHours by app.prefs.updateIntervalHours.collectAsState()
@@ -157,10 +137,6 @@ fun SettingsScreen(
     val logs by app.daemon.logs.collectAsState()
     val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
-    val wallpaperFile = remember { WallpaperStorage.wallpaperFile(app) }
-    val hasWallpaperFile = remember(wallpaperVersion) { wallpaperVersion > 0L && wallpaperFile.isFile }
-    var wallShowSlider by remember(wallpaperShow) { mutableFloatStateOf(wallpaperShow.toFloat()) }
-    var wallBusy by remember { mutableStateOf(false) }
     var showCustomAccentDialog by remember { mutableStateOf(false) }
 
     var portText by remember { mutableStateOf(app.prefs.gatewayPort.toString()) }
@@ -174,28 +150,6 @@ fun SettingsScreen(
     var showLogsSheet by remember { mutableStateOf(false) }
 
     val gatewayReady = status.phase == DaemonPhase.RUNNING
-
-    val wallpaperPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        wallBusy = true
-        scope.launch {
-            safeSuspendCatching { WallpaperStorage.importFromUri(context, uri) }
-                .onSuccess { imported ->
-                    app.prefs.setWallpaperOff(false)
-                    app.prefs.setWallpaperVersion(imported.version)
-                    if (gatewayReady) {
-                        launch { safeSuspendCatching { app.api.uploadWallpaper(imported.base64Jpeg) } }
-                    }
-                    Toast.makeText(context, "已设置背景图片", Toast.LENGTH_SHORT).show()
-                }
-                .onFailure {
-                    Toast.makeText(context, "设置背景图失败: ${it.message}", Toast.LENGTH_SHORT).show()
-                }
-            wallBusy = false
-        }
-    }
 
     fun applyAccent(hex: String) {
         val norm = if (hex.isBlank()) "" else MagpieAccentEngine.normalizeHex(hex)
@@ -241,7 +195,7 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.bg),
     ) {
         ScreenHeader(title = "设置")
 
@@ -410,194 +364,6 @@ fun SettingsScreen(
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    MagpieCardDivider(indentStart = 16.dp)
-
-                    // Background image controls (matching desktop Magpie appearance.js)
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Image, contentDescription = null, tint = c.fg, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("背景图片", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    text = when {
-                                        !hasWallpaperFile -> "选择相册图片作为背景画布"
-                                        wallpaperOff -> "已隐藏（点击缩略图恢复显示）"
-                                        else -> "显示强度 ${wallShowSlider.roundToInt()}%（点击缩略图快速显隐）"
-                                    },
-                                    color = c.muted,
-                                    fontSize = 11.5.sp,
-                                )
-                            }
-                            if (hasWallpaperFile) {
-                                val thumbReq = remember(wallpaperFile.absolutePath, wallpaperVersion) {
-                                    ImageRequest.Builder(context)
-                                        .data(wallpaperFile)
-                                        .memoryCacheKey("wall-thumb:$wallpaperVersion")
-                                        .size(160)
-                                        .build()
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 48.dp, height = 32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .border(1.dp, if (wallpaperOff) c.muted else c.accent, RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            val nextOff = !wallpaperOff
-                                            app.prefs.setWallpaperOff(nextOff)
-                                            if (gatewayReady) {
-                                                scope.launch { safeSuspendCatching { app.api.setWallpaperOff(nextOff) } }
-                                            }
-                                        },
-                                ) {
-                                    AsyncImage(
-                                        model = thumbReq,
-                                        contentDescription = if (wallpaperOff) "显示背景图" else "隐藏背景图",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    if (wallpaperOff) {
-                                        Canvas(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
-                                            drawLine(
-                                                color = Color(0xFFFACC15),
-                                                start = Offset(6f, 6f),
-                                                end = Offset(size.width - 6f, size.height - 6f),
-                                                strokeWidth = 3.5f,
-                                                cap = StrokeCap.Round,
-                                            )
-                                            drawLine(
-                                                color = Color(0xFFFACC15),
-                                                start = Offset(size.width - 6f, 6f),
-                                                end = Offset(6f, size.height - 6f),
-                                                strokeWidth = 3.5f,
-                                                cap = StrokeCap.Round,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (hasWallpaperFile && !wallpaperOff) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text("强度", color = c.muted, fontSize = 12.sp)
-                                Slider(
-                                    value = wallShowSlider,
-                                    onValueChange = { v ->
-                                        wallShowSlider = v
-                                        app.prefs.setWallpaperShow(v.roundToInt())
-                                    },
-                                    onValueChangeFinished = {
-                                        val finalPct = wallShowSlider.roundToInt()
-                                        app.prefs.setWallpaperShow(finalPct)
-                                        if (gatewayReady) {
-                                            scope.launch { safeSuspendCatching { app.api.setWallpaperShow(finalPct) } }
-                                        }
-                                    },
-                                    valueRange = MagpieAccentEngine.WALLPAPER_SHOW_MIN.toFloat()..MagpieAccentEngine.WALLPAPER_SHOW_MAX.toFloat(),
-                                    thumb = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .shadow(2.dp, CircleShape)
-                                                .clip(CircleShape)
-                                                .background(c.accent)
-                                                .border(2.2.dp, c.sheet, CircleShape),
-                                        )
-                                    },
-                                    track = { sliderState ->
-                                        val frac = ((sliderState.value - sliderState.valueRange.start) /
-                                            (sliderState.valueRange.endInclusive - sliderState.valueRange.start)).coerceIn(0f, 1f)
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(CircleShape)
-                                                .background(c.pill),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth(frac)
-                                                    .height(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.accent),
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).height(28.dp),
-                                )
-                                Text(
-                                    text = "${wallShowSlider.roundToInt()}%",
-                                    color = c.fg2,
-                                    fontSize = 12.sp,
-                                    fontFamily = MagpieMono,
-                                    modifier = Modifier.width(38.dp),
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = {
-                                    wallpaperPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
-                                },
-                                enabled = !wallBusy,
-                                shape = RoundedCornerShape(13.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.pill, contentColor = c.fg),
-                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.weight(1f).height(38.dp),
-                            ) {
-                                if (wallBusy) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(15.dp))
-                                } else {
-                                    Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(15.5.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (hasWallpaperFile) "更换图片" else "选择背景图片", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                            }
-                            if (hasWallpaperFile) {
-                                Button(
-                                    onClick = {
-                                        wallBusy = true
-                                        scope.launch {
-                                            WallpaperStorage.remove(context)
-                                            app.prefs.setWallpaperVersion(0L)
-                                            app.prefs.setWallpaperOff(false)
-                                            if (gatewayReady) {
-                                                safeSuspendCatching { app.api.removeWallpaper() }
-                                            }
-                                            wallBusy = false
-                                            Toast.makeText(context, "已移除背景图片", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    enabled = !wallBusy,
-                                    shape = RoundedCornerShape(13.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.redSoft, contentColor = c.red),
-                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(38.dp),
-                                ) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.red, modifier = Modifier.size(15.5.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("移除", color = c.red, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }

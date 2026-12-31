@@ -163,7 +163,7 @@ fun GatewayLanScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.bg),
     ) {
         ScreenHeader(
             title = "网关与局域网",

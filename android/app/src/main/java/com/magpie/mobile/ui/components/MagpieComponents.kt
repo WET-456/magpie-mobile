@@ -125,8 +125,6 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.graphics.drawable.toBitmap
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.magpie.mobile.MagpieApplication
@@ -134,7 +132,6 @@ import com.magpie.mobile.plugins.QuotaMeterModel
 import com.magpie.mobile.plugins.QuotaPaceKind
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
-import java.io.File
 
 fun copyToClipboard(context: Context, label: String, text: String, toast: String = "已复制") {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -358,10 +355,9 @@ fun SectionHeaderText(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val c = MagpieTheme.colors
     Text(
         text = text,
-        color = if (c.hasWallpaper) c.fg2 else c.muted,
+        color = MagpieTheme.colors.muted,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.2.sp,
@@ -1088,51 +1084,6 @@ fun magpieSwitchColors(): SwitchColors {
         uncheckedTrackColor = if (c.isDark) Color(0xFF3A3A46) else Color(0xFFD2D2DA),
         uncheckedBorderColor = Color.Transparent,
     )
-}
-
-/**
- * Full-bleed wallpaper layer matching desktop Magpie's `wallCSS`:
- * draws the theme background, the user's background image (`ContentScale.Crop`), and a smooth
- * theme-colored veil whose opacity is `(100 - wallpaperShow)%` behind crisp solid cards.
- */
-@Composable
-fun MagpieWallpaperLayer(
-    wallpaperFile: File,
-    wallpaperVersion: Long,
-    wallpaperShow: Int,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val c = MagpieTheme.colors
-    val context = LocalContext.current
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(c.bg),
-    ) {
-        if (enabled && wallpaperVersion > 0L) {
-            val req = remember(wallpaperFile.absolutePath, wallpaperVersion) {
-                ImageRequest.Builder(context)
-                    .data(wallpaperFile)
-                    .memoryCacheKey("wallpaper:$wallpaperVersion")
-                    .diskCacheKey("wallpaper:$wallpaperVersion")
-                    .crossfade(180)
-                    .build()
-            }
-            AsyncImage(
-                model = req,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            val veilAlpha = ((100 - wallpaperShow.coerceIn(10, 100)) / 100f).coerceIn(0f, 0.92f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(c.bg.copy(alpha = veilAlpha)),
-            )
-        }
-    }
 }
 
 fun formatTokens(n: Long): String = when {

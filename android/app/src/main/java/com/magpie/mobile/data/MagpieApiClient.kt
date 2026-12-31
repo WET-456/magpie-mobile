@@ -886,27 +886,6 @@ class MagpieApiClient(
     suspend fun setPluginAutoUpdate(spec: String, value: String): PluginsResponse =
         pluginOp("autoupdate", spec = spec, value = value)
 
-    /** POST /api/appearance/wallpaper — syncs custom background image / visibility / opacity with Go core. */
-    suspend fun uploadWallpaper(base64Bytes: String) {
-        val body = buildJsonObject { put("data", base64Bytes) }
-        postText("/api/appearance/wallpaper", body.toString())
-    }
-
-    suspend fun setWallpaperShow(show: Int) {
-        val body = buildJsonObject { put("show", show) }
-        postText("/api/appearance/wallpaper", body.toString())
-    }
-
-    suspend fun setWallpaperOff(off: Boolean) {
-        val body = buildJsonObject { put("off", off) }
-        postText("/api/appearance/wallpaper", body.toString())
-    }
-
-    suspend fun removeWallpaper() {
-        val body = buildJsonObject { put("remove", true) }
-        postText("/api/appearance/wallpaper", body.toString())
-    }
-
     /** GET /api/plugins/github — community repositories tagged `magpie-plugin` on GitHub. */
     suspend fun getPluginGithub(wait: Boolean = false, again: Boolean = false): PluginGithubResponse {
         val qs = when {

@@ -76,10 +76,8 @@ import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.R
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.PreloadState
-import com.magpie.mobile.core.WallpaperStorage
 import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.ui.agents.AgentsScreen
-import com.magpie.mobile.ui.components.MagpieWallpaperLayer
 import com.magpie.mobile.ui.components.QrCodeDialog
 import com.magpie.mobile.ui.hub.AppUpdateDialog
 import com.magpie.mobile.ui.hub.GatewayLanScreen
@@ -129,17 +127,9 @@ fun MagpieApp(
 ) {
     val themeMode by app.prefs.themeMode.collectAsState()
     val accentHex by app.prefs.accentHex.collectAsState()
-    val wallpaperVersion by app.prefs.wallpaperVersion.collectAsState()
-    val wallpaperShow by app.prefs.wallpaperShow.collectAsState()
-    val wallpaperOff by app.prefs.wallpaperOff.collectAsState()
     val status by app.daemon.status.collectAsState()
     val preloadState by app.preloader.state.collectAsState()
     val updateState by app.updates.state.collectAsState()
-
-    val wallpaperFile = remember { WallpaperStorage.wallpaperFile(app) }
-    val showWallpaper = remember(wallpaperVersion, wallpaperOff) {
-        wallpaperVersion > 0L && !wallpaperOff && wallpaperFile.isFile
-    }
 
     var currentTab by remember { mutableStateOf(MainTab.AGENTS) }
     var subPage by remember { mutableStateOf<SubPage?>(null) }
@@ -228,8 +218,6 @@ fun MagpieApp(
     MagpieMobileTheme(
         themeMode = themeMode,
         accentHex = accentHex,
-        hasWallpaper = showWallpaper,
-        wallpaperShow = wallpaperShow,
     ) {
         val c = MagpieTheme.colors
 
@@ -238,15 +226,8 @@ fun MagpieApp(
                 .fillMaxSize()
                 .background(c.bg),
         ) {
-            MagpieWallpaperLayer(
-                wallpaperFile = wallpaperFile,
-                wallpaperVersion = wallpaperVersion,
-                wallpaperShow = wallpaperShow,
-                enabled = showWallpaper,
-            )
-
             Scaffold(
-                containerColor = c.canvas,
+                containerColor = c.bg,
                 modifier = Modifier.graphicsLayer {
                     scaleX = workspaceScale
                     scaleY = workspaceScale
@@ -263,7 +244,7 @@ fun MagpieApp(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(c.canvas)
+                        .background(c.bg)
                         .padding(innerPadding),
                 ) {
                     AnimatedContent(
@@ -326,52 +307,41 @@ fun MagpieApp(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(c.bg),
+                        .background(c.bg)
+                        .systemBarsPadding(),
                 ) {
-                    MagpieWallpaperLayer(
-                        wallpaperFile = wallpaperFile,
-                        wallpaperVersion = wallpaperVersion,
-                        wallpaperShow = wallpaperShow,
-                        enabled = showWallpaper,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .systemBarsPadding(),
-                    ) {
-                        when (subPage ?: lastSubPage) {
-                            SubPage.PLUGINS -> PluginsScreen(
-                                app = app,
-                                status = status,
-                                onBack = {
-                                    subPage = null
-                                    providersRefreshSignal++
-                                },
-                                onOpenProvider = { editingProviderId = it },
-                                onOpenPluginPage = { activePluginPage = it },
-                                pendingOpenSpec = pendingPluginSpec,
-                                onPendingOpenSpecConsumed = { pendingPluginSpec = null },
-                            )
-                            SubPage.ROUTING -> RoutingScreen(
-                                app = app,
-                                status = status,
-                                onBack = {
-                                    subPage = null
-                                    providersRefreshSignal++
-                                },
-                            )
-                            SubPage.MASKING -> MaskingScreen(
-                                app = app,
-                                status = status,
-                                onBack = { subPage = null },
-                            )
-                            SubPage.GATEWAY -> GatewayLanScreen(
-                                app = app,
-                                status = status,
-                                onBack = { subPage = null },
-                                onOpenQr = { showQr = true },
-                            )
-                        }
+                    when (subPage ?: lastSubPage) {
+                        SubPage.PLUGINS -> PluginsScreen(
+                            app = app,
+                            status = status,
+                            onBack = {
+                                subPage = null
+                                providersRefreshSignal++
+                            },
+                            onOpenProvider = { editingProviderId = it },
+                            onOpenPluginPage = { activePluginPage = it },
+                            pendingOpenSpec = pendingPluginSpec,
+                            onPendingOpenSpecConsumed = { pendingPluginSpec = null },
+                        )
+                        SubPage.ROUTING -> RoutingScreen(
+                            app = app,
+                            status = status,
+                            onBack = {
+                                subPage = null
+                                providersRefreshSignal++
+                            },
+                        )
+                        SubPage.MASKING -> MaskingScreen(
+                            app = app,
+                            status = status,
+                            onBack = { subPage = null },
+                        )
+                        SubPage.GATEWAY -> GatewayLanScreen(
+                            app = app,
+                            status = status,
+                            onBack = { subPage = null },
+                            onOpenQr = { showQr = true },
+                        )
                     }
                 }
             }
@@ -393,33 +363,22 @@ fun MagpieApp(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(c.bg),
+                            .background(c.bg)
+                            .systemBarsPadding(),
                     ) {
-                        MagpieWallpaperLayer(
-                            wallpaperFile = wallpaperFile,
-                            wallpaperVersion = wallpaperVersion,
-                            wallpaperShow = wallpaperShow,
-                            enabled = showWallpaper,
+                        ProviderModelsScreen(
+                            app = app,
+                            status = status,
+                            providerId = activeId,
+                            onBack = {
+                                editingProviderId = null
+                                providersRefreshSignal++
+                            },
+                            onDeleted = {
+                                editingProviderId = null
+                                providersRefreshSignal++
+                            },
                         )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .systemBarsPadding(),
-                        ) {
-                            ProviderModelsScreen(
-                                app = app,
-                                status = status,
-                                providerId = activeId,
-                                onBack = {
-                                    editingProviderId = null
-                                    providersRefreshSignal++
-                                },
-                                onDeleted = {
-                                    editingProviderId = null
-                                    providersRefreshSignal++
-                                },
-                            )
-                        }
                     }
                 }
             }

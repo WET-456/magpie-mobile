@@ -374,7 +374,7 @@ fun AgentsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.bg),
     ) {
         ScreenHeader(
             title = "Agent",

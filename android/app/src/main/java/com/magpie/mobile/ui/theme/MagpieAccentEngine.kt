@@ -21,7 +21,6 @@ data class AccentPreset(
  * - WCAG AA (>= 4.5:1) legible accent calculation in both light and dark modes.
  * - Subtle surface tinting (`lightTint = 0.05`, `darkTint = 0.08`) plus OKLab darkness curve
  *   so pure black `#000000` in dark mode produces true OLED black `#000000` surfaces.
- * - Clean opaque paper cards over custom background wallpaper (no frosted glassmorphism).
  */
 object MagpieAccentEngine {
     val PRESETS: List<AccentPreset> = listOf(
@@ -52,10 +51,6 @@ object MagpieAccentEngine {
             }
         }
     }
-
-    const val WALLPAPER_SHOW_MIN = 10
-    const val WALLPAPER_SHOW_MAX = 100
-    const val WALLPAPER_SHOW_DEFAULT = 24
 
     internal data class Rgb(val r: Double, val g: Double, val b: Double) {
         fun mix(other: Rgb, p: Double): Rgb =
@@ -189,81 +184,66 @@ object MagpieAccentEngine {
     fun buildColors(
         dark: Boolean,
         accentHex: String,
-        hasWallpaper: Boolean,
-        wallpaperShow: Int = WALLPAPER_SHOW_DEFAULT,
     ): MagpieColors {
         val base = if (dark) DarkMagpieColors else LightMagpieColors
-        val picked = parseHex(accentHex)
+        val picked = parseHex(accentHex) ?: return base
 
-        val accented = if (picked == null) {
-            base
+        val a = if (dark) {
+            inkOn(lifted(picked, true), WHITE, DARK_CARD, ground(DARK_CARD, picked, true), ground(DARK_BG, picked, true))
         } else {
-            val a = if (dark) {
-                inkOn(lifted(picked, true), WHITE, DARK_CARD, ground(DARK_CARD, picked, true), ground(DARK_BG, picked, true))
-            } else {
-                inkOn(lifted(picked, false), BLACK, LIGHT_BG, ground(LIGHT_BG, picked, false))
-            }
-            val aFg = if (contrast(a, DARK_INK_ON_ACCENT) > contrast(a, WHITE)) DARK_INK_ON_ACCENT else WHITE
-            val bgRgb = ground(base.bg.toRgb(), picked, dark)
-            val sheetRgb = if (dark) ground(base.sheet.toRgb(), picked, true) else base.sheet.toRgb()
-            val cardRgb = if (dark) ground(base.card.toRgb(), picked, true) else base.card.toRgb()
-            val card2Rgb = ground(base.card2.toRgb(), picked, dark)
-            val pillRgb = ground(base.pill.toRgb(), picked, dark)
-            val pillHoverRgb = ground(base.pillHover.toRgb(), picked, dark)
-            val segTrackRgb = ground(base.segTrack.toRgb(), picked, dark)
-            val segThumbRgb = if (dark) ground(base.segThumb.toRgb(), picked, true) else base.segThumb.toRgb()
-            val navBarRgb = ground(base.navBar.toRgb(), picked, dark)
-            val lineRgb = ground(base.line.toRgb(), picked, dark)
-            val line2Rgb = ground(base.line2.toRgb(), picked, dark)
+            inkOn(lifted(picked, false), BLACK, LIGHT_BG, ground(LIGHT_BG, picked, false))
+        }
+        val aFg = if (contrast(a, DARK_INK_ON_ACCENT) > contrast(a, WHITE)) DARK_INK_ON_ACCENT else WHITE
+        val bgRgb = ground(base.bg.toRgb(), picked, dark)
+        val sheetRgb = if (dark) ground(base.sheet.toRgb(), picked, true) else base.sheet.toRgb()
+        val cardRgb = if (dark) ground(base.card.toRgb(), picked, true) else base.card.toRgb()
+        val card2Rgb = ground(base.card2.toRgb(), picked, dark)
+        val pillRgb = ground(base.pill.toRgb(), picked, dark)
+        val pillHoverRgb = ground(base.pillHover.toRgb(), picked, dark)
+        val segTrackRgb = ground(base.segTrack.toRgb(), picked, dark)
+        val segThumbRgb = if (dark) ground(base.segThumb.toRgb(), picked, true) else base.segThumb.toRgb()
+        val navBarRgb = ground(base.navBar.toRgb(), picked, dark)
+        val lineRgb = ground(base.line.toRgb(), picked, dark)
+        val line2Rgb = ground(base.line2.toRgb(), picked, dark)
 
-            val softRgb = if (dark) bgRgb.mix(a, 0.16) else WHITE.mix(a, 0.10)
-            val markFillRgb = if (dark) ground(DARK_FILL, picked, true).mix(a, 0.28) else WHITE.mix(a, 0.14)
-            val markRgb = if (dark) {
-                inkOn(lifted(picked, true), WHITE, DARK_PICK, ground(DARK_PICK, picked, true), markFillRgb)
-            } else {
-                inkOn(lifted(picked, false), BLACK, LIGHT_PICK, ground(LIGHT_PICK, picked, false), markFillRgb)
-            }
-
-            // Harmonize quota & chart bars gently with the chosen accent
-            val quotaFillRgb = if (dark) a.mix(WHITE, 0.12) else a.mix(WHITE, 0.18)
-            val quotaHatchRgb = if (dark) bgRgb.mix(a, 0.26) else WHITE.mix(a, 0.22)
-            val quotaTrackRgb = if (dark) bgRgb.mix(a, 0.12) else WHITE.mix(a, 0.09)
-            val chartBarRgb = if (dark) bgRgb.mix(a, 0.45) else WHITE.mix(a, 0.36)
-
-            base.copy(
-                bg = bgRgb.toColor(),
-                canvas = bgRgb.toColor(),
-                sheet = sheetRgb.toColor(),
-                card = cardRgb.toColor(),
-                card2 = card2Rgb.toColor(),
-                pill = pillRgb.toColor(),
-                pillHover = pillHoverRgb.toColor(),
-                segTrack = segTrackRgb.toColor(),
-                segThumb = segThumbRgb.toColor(),
-                navBar = navBarRgb.toColor(),
-                navIndicator = markFillRgb.toColor(),
-                line = lineRgb.toColor(),
-                line2 = line2Rgb.toColor(),
-                accent = a.toColor(),
-                accentSoft = softRgb.toColor(),
-                accentFg = aFg.toColor(),
-                mark = markRgb.toColor(),
-                markFill = markFillRgb.toColor(),
-                hasCustomAccent = true,
-                quotaFill = quotaFillRgb.toColor(),
-                quotaHatch = quotaHatchRgb.toColor(),
-                quotaTrack = quotaTrackRgb.toColor(),
-                chartBar = chartBarRgb.toColor(),
-                chartBarTop = a.toColor(),
-            )
+        val softRgb = if (dark) bgRgb.mix(a, 0.16) else WHITE.mix(a, 0.10)
+        val markFillRgb = if (dark) ground(DARK_FILL, picked, true).mix(a, 0.28) else WHITE.mix(a, 0.14)
+        val markRgb = if (dark) {
+            inkOn(lifted(picked, true), WHITE, DARK_PICK, ground(DARK_PICK, picked, true), markFillRgb)
+        } else {
+            inkOn(lifted(picked, false), BLACK, LIGHT_PICK, ground(LIGHT_PICK, picked, false), markFillRgb)
         }
 
-        if (!hasWallpaper) return accented
+        // Harmonize quota & chart bars gently with the chosen accent
+        val quotaFillRgb = if (dark) a.mix(WHITE, 0.12) else a.mix(WHITE, 0.18)
+        val quotaHatchRgb = if (dark) bgRgb.mix(a, 0.26) else WHITE.mix(a, 0.22)
+        val quotaTrackRgb = if (dark) bgRgb.mix(a, 0.12) else WHITE.mix(a, 0.09)
+        val chartBarRgb = if (dark) bgRgb.mix(a, 0.45) else WHITE.mix(a, 0.36)
 
-        // Keep cards, pills, and navigation bar crisp and solid over the veiled background canvas.
-        return accented.copy(
-            canvas = Color.Transparent,
-            hasWallpaper = true,
+        return base.copy(
+            bg = bgRgb.toColor(),
+            sheet = sheetRgb.toColor(),
+            card = cardRgb.toColor(),
+            card2 = card2Rgb.toColor(),
+            pill = pillRgb.toColor(),
+            pillHover = pillHoverRgb.toColor(),
+            segTrack = segTrackRgb.toColor(),
+            segThumb = segThumbRgb.toColor(),
+            navBar = navBarRgb.toColor(),
+            navIndicator = markFillRgb.toColor(),
+            line = lineRgb.toColor(),
+            line2 = line2Rgb.toColor(),
+            accent = a.toColor(),
+            accentSoft = softRgb.toColor(),
+            accentFg = aFg.toColor(),
+            mark = markRgb.toColor(),
+            markFill = markFillRgb.toColor(),
+            hasCustomAccent = true,
+            quotaFill = quotaFillRgb.toColor(),
+            quotaHatch = quotaHatchRgb.toColor(),
+            quotaTrack = quotaTrackRgb.toColor(),
+            chartBar = chartBarRgb.toColor(),
+            chartBarTop = a.toColor(),
         )
     }
 

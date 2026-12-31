@@ -484,7 +484,7 @@ class MagpieApiClientTest {
     }
 
     @Test
-    fun pluginUpdatesAutoUpdateAndWallpaperHitExactGoRoutes() = runBlocking {
+    fun pluginUpdatesAndAutoUpdateHitExactGoRoutes() = runBlocking {
         // 1. GET /api/plugins/updates
         server.enqueue(
             MockResponse().setBody(
@@ -508,13 +508,6 @@ class MagpieApiClientTest {
         val autoReq = server.takeRequest()
         assertEquals("/api/plugins/autoupdate", autoReq.path)
         assertTrue(autoReq.body.readUtf8().contains("\"value\":\"on\""))
-
-        // 3. POST /api/appearance/wallpaper (show)
-        server.enqueue(MockResponse().setBody("""{"wallpaperShow":35}"""))
-        api.setWallpaperShow(35)
-        val wallReq = server.takeRequest()
-        assertEquals("/api/appearance/wallpaper", wallReq.path)
-        assertTrue(wallReq.body.readUtf8().contains("\"show\":35"))
     }
 
     private fun fakeSharedPrefs(store: MutableMap<String, Any?>): SharedPreferences {

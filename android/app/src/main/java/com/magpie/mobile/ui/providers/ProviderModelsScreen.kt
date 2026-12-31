@@ -401,7 +401,7 @@ fun ProviderModelsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.canvas),
+                .background(c.bg),
         ) {
             ScreenHeader(
                 title = "模型设置",
@@ -436,7 +436,7 @@ fun ProviderModelsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.bg),
     ) {
         ScreenHeader(
             title = p.label,

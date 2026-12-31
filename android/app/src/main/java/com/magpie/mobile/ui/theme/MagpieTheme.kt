@@ -36,7 +36,6 @@ import com.magpie.mobile.core.ThemeMode
 data class MagpieColors(
     val isDark: Boolean,
     val bg: Color,
-    val canvas: Color = bg,
     val sheet: Color,
     val card: Color,
     val card2: Color,
@@ -60,7 +59,6 @@ data class MagpieColors(
     val mark: Color = fg,
     val markFill: Color = navIndicator,
     val hasCustomAccent: Boolean = false,
-    val hasWallpaper: Boolean = false,
     val quotaFill: Color,
     val quotaHatch: Color,
     val quotaTrack: Color,
@@ -227,8 +225,6 @@ private object CrispNoIndication : IndicationNodeFactory {
 fun MagpieMobileTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentHex: String = "",
-    hasWallpaper: Boolean = false,
-    wallpaperShow: Int = MagpieAccentEngine.WALLPAPER_SHOW_DEFAULT,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -236,12 +232,10 @@ fun MagpieMobileTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val colors = remember(dark, accentHex, hasWallpaper, wallpaperShow) {
+    val colors = remember(dark, accentHex) {
         MagpieAccentEngine.buildColors(
             dark = dark,
             accentHex = accentHex,
-            hasWallpaper = hasWallpaper,
-            wallpaperShow = wallpaperShow,
         )
     }
     val view = LocalView.current

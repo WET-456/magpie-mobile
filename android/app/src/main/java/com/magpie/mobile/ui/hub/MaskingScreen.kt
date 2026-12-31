@@ -127,7 +127,7 @@ fun MaskingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.bg),
     ) {
         ScreenHeader(
             title = "隐私脱敏",

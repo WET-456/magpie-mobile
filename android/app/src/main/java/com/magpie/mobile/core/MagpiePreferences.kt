@@ -18,16 +18,6 @@ class MagpiePreferences(context: Context) {
     private val _accentHex = MutableStateFlow(sp.getString(KEY_ACCENT_HEX, "") ?: "")
     val accentHex: StateFlow<String> = _accentHex.asStateFlow()
 
-    // Custom background image version stamp (0 = no wallpaper), visibility 10..100%, and quick-hide toggle.
-    private val _wallpaperVersion = MutableStateFlow(sp.getLong(KEY_WALLPAPER_VERSION, 0L))
-    val wallpaperVersion: StateFlow<Long> = _wallpaperVersion.asStateFlow()
-
-    private val _wallpaperShow = MutableStateFlow(sp.getInt(KEY_WALLPAPER_SHOW, 24).coerceIn(10, 100))
-    val wallpaperShow: StateFlow<Int> = _wallpaperShow.asStateFlow()
-
-    private val _wallpaperOff = MutableStateFlow(sp.getBoolean(KEY_WALLPAPER_OFF, false))
-    val wallpaperOff: StateFlow<Boolean> = _wallpaperOff.asStateFlow()
-
     // Automatic update preferences (App GitHub Releases + Magpie Plugins).
     private val _autoCheckAppUpdate = MutableStateFlow(sp.getBoolean(KEY_AUTO_CHECK_APP_UPDATE, true))
     val autoCheckAppUpdate: StateFlow<Boolean> = _autoCheckAppUpdate.asStateFlow()
@@ -38,22 +28,8 @@ class MagpiePreferences(context: Context) {
     private val _updateIntervalHours = MutableStateFlow(sp.getInt(KEY_UPDATE_INTERVAL_HOURS, 6).coerceIn(1, 168))
     val updateIntervalHours: StateFlow<Int> = _updateIntervalHours.asStateFlow()
 
-    private val _language = MutableStateFlow(sp.getString(KEY_LANG, "zh") ?: "zh")
-    val language: StateFlow<String> = _language.asStateFlow()
-
     private val _runMode = MutableStateFlow(readRunMode())
     val runMode: StateFlow<RunMode> = _runMode.asStateFlow()
-
-    // Customizable bottom navigation tabs (initial 4 tabs: Agent, Providers, Usage, Settings;
-    // users can optionally toggle Routing / Plugins / Masking onto the bottom bar in Settings).
-    private val _showRoutingTab = MutableStateFlow(sp.getBoolean(KEY_TAB_ROUTING, false))
-    val showRoutingTab: StateFlow<Boolean> = _showRoutingTab.asStateFlow()
-
-    private val _showPluginsTab = MutableStateFlow(sp.getBoolean(KEY_TAB_PLUGINS, false))
-    val showPluginsTab: StateFlow<Boolean> = _showPluginsTab.asStateFlow()
-
-    private val _showMaskingTab = MutableStateFlow(sp.getBoolean(KEY_TAB_MASKING, false))
-    val showMaskingTab: StateFlow<Boolean> = _showMaskingTab.asStateFlow()
 
     // Selective plugin display: hide desktop-only / Agent-kind plugins by default;
     // reveal only when user explicitly opts in.
@@ -143,22 +119,6 @@ class MagpiePreferences(context: Context) {
         _accentHex.value = clean
     }
 
-    fun setWallpaperVersion(version: Long) {
-        sp.edit().putLong(KEY_WALLPAPER_VERSION, version).apply()
-        _wallpaperVersion.value = version
-    }
-
-    fun setWallpaperShow(show: Int) {
-        val clamped = show.coerceIn(10, 100)
-        sp.edit().putInt(KEY_WALLPAPER_SHOW, clamped).apply()
-        _wallpaperShow.value = clamped
-    }
-
-    fun setWallpaperOff(off: Boolean) {
-        sp.edit().putBoolean(KEY_WALLPAPER_OFF, off).apply()
-        _wallpaperOff.value = off
-    }
-
     fun setAutoCheckAppUpdate(on: Boolean) {
         sp.edit().putBoolean(KEY_AUTO_CHECK_APP_UPDATE, on).apply()
         _autoCheckAppUpdate.value = on
@@ -187,30 +147,9 @@ class MagpiePreferences(context: Context) {
             sp.edit().putString(KEY_SKIPPED_APP_VERSION, value.trim()).apply()
         }
 
-    fun setLanguage(lang: String) {
-        val norm = if (lang == "en") "en" else "zh"
-        sp.edit().putString(KEY_LANG, norm).apply()
-        _language.value = norm
-    }
-
     fun setRunMode(mode: RunMode) {
         sp.edit().putString(KEY_RUN_MODE, mode.name).apply()
         _runMode.value = mode
-    }
-
-    fun setShowRoutingTab(show: Boolean) {
-        sp.edit().putBoolean(KEY_TAB_ROUTING, show).apply()
-        _showRoutingTab.value = show
-    }
-
-    fun setShowPluginsTab(show: Boolean) {
-        sp.edit().putBoolean(KEY_TAB_PLUGINS, show).apply()
-        _showPluginsTab.value = show
-    }
-
-    fun setShowMaskingTab(show: Boolean) {
-        sp.edit().putBoolean(KEY_TAB_MASKING, show).apply()
-        _showMaskingTab.value = show
     }
 
     fun setShowDesktopAgentPlugins(show: Boolean) {
@@ -232,15 +171,6 @@ class MagpiePreferences(context: Context) {
     fun setRequestMetrics(metrics: Set<String>) {
         writeCsvSet(KEY_ROUTING_METRICS, metrics)
         _requestMetrics.value = metrics
-    }
-
-    fun setAgentPinned(agentId: String, pinned: Boolean) {
-        val nextPinned = if (pinned) _pinnedAgentIds.value + agentId else _pinnedAgentIds.value - agentId
-        val nextDisabled = if (pinned) _disabledAgentIds.value - agentId else _disabledAgentIds.value
-        writeCsvSet(KEY_PINNED_AGENTS, nextPinned)
-        writeCsvSet(KEY_DISABLED_AGENTS, nextDisabled)
-        _pinnedAgentIds.value = nextPinned
-        _disabledAgentIds.value = nextDisabled
     }
 
     fun setAgentHomeActive(agentId: String, active: Boolean) {
@@ -301,13 +231,6 @@ class MagpiePreferences(context: Context) {
             sp.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
         }
 
-    fun isAgentEnabled(agentId: String): Boolean =
-        agentId in _pinnedAgentIds.value && agentId !in _disabledAgentIds.value
-
-    fun setAgentEnabled(agentId: String, enabled: Boolean) {
-        setAgentHomeActive(agentId, enabled)
-    }
-
     private fun readCsvSet(key: String): Set<String> =
         (sp.getString(key, "") ?: "")
             .split(',')
@@ -336,20 +259,13 @@ class MagpiePreferences(context: Context) {
         private const val KEY_REMOTE_KEY = "remote_key"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_ACCENT_HEX = "accent_hex"
-        private const val KEY_WALLPAPER_VERSION = "wallpaper_version"
-        private const val KEY_WALLPAPER_SHOW = "wallpaper_show"
-        private const val KEY_WALLPAPER_OFF = "wallpaper_off"
         private const val KEY_AUTO_CHECK_APP_UPDATE = "auto_check_app_update"
         private const val KEY_AUTO_UPDATE_PLUGINS = "auto_update_plugins"
         private const val KEY_UPDATE_INTERVAL_HOURS = "update_interval_hours"
         private const val KEY_LAST_APP_UPDATE_CHECK = "last_app_update_check_at"
         private const val KEY_SKIPPED_APP_VERSION = "skipped_app_version"
-        private const val KEY_LANG = "language"
         private const val KEY_WAKE_LOCK = "keep_wake_lock"
         private const val KEY_LAN_WEB_ACCESS = "lan_web_access"
-        private const val KEY_TAB_ROUTING = "tab_show_routing"
-        private const val KEY_TAB_PLUGINS = "tab_show_plugins"
-        private const val KEY_TAB_MASKING = "tab_show_masking"
         private const val KEY_SHOW_DESKTOP_PLUGINS = "show_desktop_agent_plugins"
         private const val KEY_PINNED_AGENTS = "pinned_home_agents"
         private const val KEY_DISABLED_AGENTS = "disabled_home_agents"
