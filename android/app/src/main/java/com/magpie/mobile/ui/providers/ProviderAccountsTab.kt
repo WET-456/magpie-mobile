@@ -45,7 +45,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,6 +73,8 @@ import com.magpie.mobile.data.SubscriptionQuotaItem
 import com.magpie.mobile.plugins.QuotaPaceMath
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieConfirmDialog
+import com.magpie.mobile.ui.components.MagpieInputDialog
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.SectionHeaderText
 import com.magpie.mobile.ui.theme.MagpieMono
@@ -426,151 +428,80 @@ internal fun ProviderAccountsTabBody(
         }
     }
 
-    // Rename Account / Key Dialog
     renameTarget?.let { (ref, current) ->
         var text by remember(ref) { mutableStateOf(current) }
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = c.sheet,
-            title = { Text(if (renameIsKey) "重命名 API Key" else "设置账号备注名", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("例如：主号 / 团队号（留空恢复默认）", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        MagpieInputDialog(
+            title = if (renameIsKey) "重命名 API Key" else "设置账号备注名",
+            value = text,
+            onValueChange = { text = it },
+            label = "例如：主号 / 团队号（留空恢复默认）",
+            onConfirm = {
+                renameTarget = null
+                if (renameIsKey) onKeyAction("rename", ref, text) else onRenameAccount(ref, text)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    renameTarget = null
-                    if (renameIsKey) onKeyAction("rename", ref, text)
-                    else onRenameAccount(ref, text)
-                }) {
-                    Text("保存", color = c.accent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { renameTarget = null },
         )
     }
 
-    // Per-account Concurrency Dialog
     concurrencyTarget?.let { (accountRef, currentLimit) ->
-        var limitText by remember(accountRef) {
-            mutableStateOf(if (currentLimit > 0) currentLimit.toString() else "")
-        }
-        AlertDialog(
-            onDismissRequest = { concurrencyTarget = null },
-            containerColor = c.sheet,
-            title = { Text("单账号并发上限", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("限制该账号同时发往上游的最大并发请求数；填 0 或留空跟随供应商默认。", color = c.muted, fontSize = 12.5.sp)
-                    OutlinedTextField(
-                        value = limitText,
-                        onValueChange = { limitText = it.filter(Char::isDigit) },
-                        label = { Text("并发数（如 3）", fontSize = 12.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+        var limitText by remember(accountRef) { mutableStateOf(if (currentLimit > 0) currentLimit.toString() else "") }
+        MagpieInputDialog(
+            title = "单账号并发上限",
+            subtitle = "限制该账号同时发往上游的最大并发请求数；填 0 或留空跟随供应商默认。",
+            value = limitText,
+            onValueChange = { limitText = it.filter(Char::isDigit) },
+            label = "并发数（如 3）",
+            keyboardType = KeyboardType.Number,
+            onConfirm = {
+                concurrencyTarget = null
+                onSetConcurrency(accountRef, limitText.toIntOrNull() ?: 0)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    concurrencyTarget = null
-                    onSetConcurrency(accountRef, limitText.toIntOrNull() ?: 0)
-                }) {
-                    Text("保存", color = c.accent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { concurrencyTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { concurrencyTarget = null },
         )
     }
 
-    // Per-account Usage Cap % Dialog
     capTarget?.let { (accountRef, currentCap) ->
-        var capText by remember(accountRef) {
-            mutableStateOf(if (currentCap > 0.0) currentCap.toInt().toString() else "")
-        }
-        AlertDialog(
-            onDismissRequest = { capTarget = null },
-            containerColor = c.sheet,
-            title = { Text("账号用量上限 (%)", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("当额度消耗达到此百分比时自动停止路由至该账号（保留余量给主力设备）；留空或 0 表示不限制。", color = c.muted, fontSize = 12.5.sp)
-                    OutlinedTextField(
-                        value = capText,
-                        onValueChange = { capText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("例如 80（表示用到 80% 停用）", fontSize = 12.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+        var capText by remember(accountRef) { mutableStateOf(if (currentCap > 0.0) currentCap.toInt().toString() else "") }
+        MagpieInputDialog(
+            title = "账号用量上限 (%)",
+            subtitle = "当额度消耗达到此百分比时自动停止路由至该账号（保留余量给主力设备）；留空或 0 表示不限制。",
+            value = capText,
+            onValueChange = { capText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = "例如 80（表示用到 80% 停用）",
+            keyboardType = KeyboardType.Decimal,
+            onConfirm = {
+                capTarget = null
+                onSetAccountCap(accountRef, capText.toDoubleOrNull() ?: 0.0)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    capTarget = null
-                    onSetAccountCap(accountRef, capText.toDoubleOrNull() ?: 0.0)
-                }) {
-                    Text("保存", color = c.accent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { capTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { capTarget = null },
         )
     }
 
-    // Confirm Remove Account
     removeAccountTarget?.let { (agent, user) ->
-        AlertDialog(
-            onDismissRequest = { removeAccountTarget = null },
-            containerColor = c.sheet,
-            title = { Text("移除此账号？", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = { Text("将从 Magpie 移除账号「$user」的本地登录态，不影响上游平台本身。", color = c.muted, fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(onClick = {
-                    removeAccountTarget = null
-                    onLoginAction("forget", agent, user, false)
-                }) {
-                    Text("移除", color = c.red, fontWeight = FontWeight.SemiBold)
-                }
+        MagpieConfirmDialog(
+            title = "移除此账号？",
+            message = "将从 Magpie 移除账号「$user」的本地登录态，不影响上游平台本身。",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                removeAccountTarget = null
+                onLoginAction("forget", agent, user, false)
             },
-            dismissButton = {
-                TextButton(onClick = { removeAccountTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { removeAccountTarget = null },
         )
     }
 
-    // Confirm Remove Key
     removeKeyTarget?.let { k ->
-        AlertDialog(
-            onDismissRequest = { removeKeyTarget = null },
-            containerColor = c.sheet,
-            title = { Text("移除此 API Key？", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = { Text("确定移除「${k.name.ifBlank { k.masked }}」？", color = c.muted, fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(onClick = {
-                    removeKeyTarget = null
-                    onKeyAction("remove", k.id, "")
-                }) {
-                    Text("移除", color = c.red, fontWeight = FontWeight.SemiBold)
-                }
+        MagpieConfirmDialog(
+            title = "移除此 API Key？",
+            message = "确定移除「${k.name.ifBlank { k.masked }}」？",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                removeKeyTarget = null
+                onKeyAction("remove", k.id, "")
             },
-            dismissButton = {
-                TextButton(onClick = { removeKeyTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { removeKeyTarget = null },
         )
     }
 
@@ -667,21 +598,7 @@ private fun AccountEntryRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(if (isOn) c.ink else c.pill)
-                    .clickable(enabled = !busy, onClick = onToggleOn),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isOn) Icons.Outlined.Check else Icons.Outlined.PauseCircleOutline,
-                    contentDescription = if (isOn) "已启用" else "已暂停",
-                    tint = if (isOn) c.onInk else c.muted,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
+            ToggleCircleButton(on = isOn, enabled = !busy, contentDescription = if (isOn) "已启用" else "已暂停", onClick = onToggleOn)
             Spacer(Modifier.width(9.dp))
             Row(
                 modifier = Modifier.weight(1f),
@@ -697,34 +614,14 @@ private fun AccountEntryRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (planText.isNotBlank()) {
-                    PillBadge(planText)
-                }
-                if (!quota?.balance.isNullOrBlank()) {
-                    PillBadge(quota!!.balance, bg = c.greenSoft, fg = c.green, mono = true)
-                }
+                if (planText.isNotBlank()) PillBadge(planText)
+                if (!quota?.balance.isNullOrBlank()) PillBadge(quota!!.balance, bg = c.greenSoft, fg = c.green, mono = true)
             }
             Spacer(Modifier.width(6.dp))
-            if (isUsing) {
-                PillBadge("使用中", bg = c.greenSoft, fg = c.green)
-            } else if (multipleAccounts) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.accentSoft,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !busy, onClick = onSetActive),
-                ) {
-                    Text(
-                        text = "设为首选",
-                        color = c.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-            } else {
-                PillBadge("已暂停", bg = c.pill, fg = c.muted)
+            when {
+                isUsing -> PillBadge("使用中", bg = c.greenSoft, fg = c.green)
+                multipleAccounts -> TinyPillChip("设为首选", bg = c.accentSoft, fg = c.accent, enabled = !busy, onClick = onSetActive)
+                else -> PillBadge("已暂停", bg = c.pill, fg = c.muted)
             }
         }
 
@@ -916,52 +813,28 @@ private fun AccountEntryRow(
                     }
                 }
                 val autoOn = !quota.checkinOff
-                Surface(
-                    shape = CircleShape,
-                    color = if (autoOn) c.pill else c.card2,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !busy) { onToggleAutoCheckin(!autoOn) },
-                ) {
-                    Text(
-                        text = if (autoOn) "自动签到:开" else "自动签到:关",
-                        color = if (autoOn) c.fg2 else c.muted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-            Surface(
-                shape = CircleShape,
-                color = c.pill,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = !busy, onClick = onEditConcurrency),
-            ) {
-                Text(
-                    text = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
-                    color = c.fg2,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                TinyPillChip(
+                    label = if (autoOn) "自动签到:开" else "自动签到:关",
+                    bg = if (autoOn) c.pill else c.card2,
+                    fg = if (autoOn) c.fg2 else c.muted,
+                    enabled = !busy,
+                    onClick = { onToggleAutoCheckin(!autoOn) },
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = if (capPct > 0.0) c.amberSoft else c.pill,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = !busy, onClick = onEditCap),
-            ) {
-                Text(
-                    text = if (capPct > 0.0) "上限 ${capPct.toInt()}%" else "用量上限",
-                    color = if (capPct > 0.0) c.amber else c.fg2,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
+            TinyPillChip(
+                label = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
+                bg = c.pill,
+                fg = c.fg2,
+                enabled = !busy,
+                onClick = onEditConcurrency,
+            )
+            TinyPillChip(
+                label = if (capPct > 0.0) "上限 ${capPct.toInt()}%" else "用量上限",
+                bg = if (capPct > 0.0) c.amberSoft else c.pill,
+                fg = if (capPct > 0.0) c.amber else c.fg2,
+                enabled = !busy,
+                onClick = onEditCap,
+            )
             SmallActionChip(icon = Icons.Outlined.Refresh, label = "刷新", enabled = !busy, onClick = onRefresh)
             SmallActionChip(icon = Icons.Outlined.Edit, label = "改名", enabled = !busy, onClick = onEditRename)
             SmallActionChip(
@@ -996,21 +869,7 @@ private fun ApiKeyEntryRow(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(if (item.on) c.ink else c.pill)
-                    .clickable(enabled = !busy, onClick = onToggleOn),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (item.on) Icons.Outlined.Check else Icons.Outlined.PauseCircleOutline,
-                    contentDescription = null,
-                    tint = if (item.on) c.onInk else c.muted,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
+            ToggleCircleButton(on = item.on, enabled = !busy, size = 26.dp, iconSize = 15.dp, onClick = onToggleOn)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1028,21 +887,7 @@ private fun ApiKeyEntryRow(
             if (item.active && item.on) {
                 PillBadge("使用中", bg = c.greenSoft, fg = c.green)
             } else if (multipleKeys) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.accentSoft,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !busy, onClick = onSetActive),
-                ) {
-                    Text(
-                        text = "设为首选",
-                        color = c.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
+                TinyPillChip("设为首选", bg = c.accentSoft, fg = c.accent, enabled = !busy, onClick = onSetActive)
             }
         }
         FlowRow(
@@ -1051,20 +896,13 @@ private fun ApiKeyEntryRow(
             modifier = Modifier.padding(start = 36.dp),
         ) {
             if (item.protocol.isNotBlank()) PillBadge(item.protocol, mono = true)
-            Surface(
-                shape = CircleShape,
-                color = c.pill,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = !busy, onClick = onEditConcurrency),
-            ) {
-                Text(
-                    text = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
-                    color = c.fg2,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
+            TinyPillChip(
+                label = if (concurrency > 0) "并发 $concurrency" else "并发 不限",
+                bg = c.pill,
+                fg = c.fg2,
+                enabled = !busy,
+                onClick = onEditConcurrency,
+            )
             SmallActionChip(icon = Icons.Outlined.Edit, label = "改名", enabled = !busy, onClick = onRename)
             SmallActionChip(
                 icon = Icons.Outlined.DeleteOutline,
@@ -1114,6 +952,58 @@ private fun RoutingStrategyCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToggleCircleButton(
+    on: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    contentDescription: String? = null,
+    size: androidx.compose.ui.unit.Dp = 24.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 14.dp,
+) {
+    val c = MagpieTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (on) c.ink else c.pill)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (on) Icons.Outlined.Check else Icons.Outlined.PauseCircleOutline,
+            contentDescription = contentDescription,
+            tint = if (on) c.onInk else c.muted,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+private fun TinyPillChip(
+    label: String,
+    bg: Color,
+    fg: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = bg,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.5.dp, vertical = 4.dp),
+        )
     }
 }
 

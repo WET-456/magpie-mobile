@@ -54,18 +54,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -91,7 +88,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.agents.AgentConfigSnippet
-import com.magpie.mobile.agents.AgentProtocol
 import com.magpie.mobile.agents.DshBridgePackager
 import com.magpie.mobile.agents.DshExportResult
 import kotlinx.coroutines.Dispatchers
@@ -110,10 +106,12 @@ import com.magpie.mobile.core.KeepAliveHelper
 import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.GatewayProbeResult
 import com.magpie.mobile.ui.components.DotKind
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieErrorBanner
 import com.magpie.mobile.ui.components.MobileAgentIcon
-import com.magpie.mobile.ui.components.ModelPickOption
 import com.magpie.mobile.ui.components.ModelPickerSheet
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.QrCodeDialog
@@ -182,22 +180,14 @@ fun AgentsScreen(
     val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
     val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
-    LaunchedEffect(preloadVersion) {
-        if (preloadVersion > 0L) {
+    LaunchedEffect(preloadVersion, catalogVersion) {
+        if (preloadVersion > 0L || catalogVersion > 0L) {
             if (cache.detectedAgents.isNotEmpty()) detected = cache.detectedAgents
             modelOptions = cache.modelOptions
             servedModels = cache.servedModels
             recentAgents = cache.recentAgents
             selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
-        }
-    }
-
-    LaunchedEffect(catalogVersion) {
-        if (catalogVersion > 0L) {
-            modelOptions = cache.modelOptions
-            servedModels = cache.servedModels
-            selectedModels = MobileAgentCatalog.all.associate { it.id to app.prefs.agentSelectedModel(it.id) }
-            syncVersion++
+            if (catalogVersion > 0L) syncVersion++
         }
     }
 
@@ -418,16 +408,7 @@ fun AgentsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!status.error.isNullOrBlank()) {
-                item {
-                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
-                        Text(
-                            text = status.error,
-                            color = c.red,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    }
-                }
+                item { MagpieErrorBanner(status.error) }
             }
 
             if (!status.isRemote && !keepAlive.fullyProtected && !keepAliveDismissed) {
@@ -1044,7 +1025,6 @@ private fun CompactInactiveAgentRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ManageAgentsSheet(
     detected: List<DetectedMobileAgent>,
@@ -1054,13 +1034,7 @@ private fun ManageAgentsSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1116,7 +1090,7 @@ private fun ManageAgentsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentWireSheet(
     app: MagpieApplication,
@@ -1300,13 +1274,7 @@ private fun AgentWireSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1515,29 +1483,26 @@ private fun AgentWireSheet(
                     }
 
                     if (spec.id == "dsh-go") {
-                        Button(
+                        MagpieActionButton(
+                            label = if (dshExporting) "正在打包桥接插件…" else "导出 dsh-go 桥接插件包 (.tgz)",
+                            icon = Icons.Outlined.Download,
+                            enabled = status.phase == DaemonPhase.RUNNING,
+                            busy = dshExporting,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = { exportDshBridgePlugin() },
-                            enabled = !dshExporting && status.phase == DaemonPhase.RUNNING,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp),
-                        ) {
-                            if (dshExporting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onPrimaryBtn, modifier = Modifier.size(16.dp))
-                            } else {
-                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (dshExporting) "正在打包桥接插件…" else "导出 dsh-go 桥接插件包 (.tgz)",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        )
                     } else {
-                        Button(
+                        MagpieActionButton(
+                            label = when {
+                                autoConnecting -> "正在自动写入…"
+                                spec.id == "termux" -> "一键自动写入 ${termuxSub.label}"
+                                safBound -> "一键静默更新 ${spec.name} 配置"
+                                else -> autoMode.ctaLabel
+                            },
+                            icon = Icons.Outlined.Bolt,
+                            enabled = status.phase == DaemonPhase.RUNNING,
+                            busy = autoConnecting,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 scope.launch {
                                     executeAutoConnect()
@@ -1553,101 +1518,41 @@ private fun AgentWireSheet(
                                     }
                                 }
                             },
-                            enabled = !autoConnecting && status.phase == DaemonPhase.RUNNING,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp),
-                        ) {
-                            if (autoConnecting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onPrimaryBtn, modifier = Modifier.size(16.dp))
-                            } else {
-                                Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    autoConnecting -> "正在自动写入…"
-                                    spec.id == "termux" -> "一键自动写入 ${termuxSub.label}"
-                                    safBound -> "一键静默更新 ${spec.name} 配置"
-                                    else -> autoMode.ctaLabel
-                                },
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        )
                     }
 
                     // Secondary actions row (SAF re-bind / Deep links / Launch app)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (supportsSaf) {
-                            OutlinedButton(
-                                onClick = {
-                                    Toast.makeText(context, MobileAgentAutoConnector.safHintFor(spec.id), Toast.LENGTH_LONG).show()
-                                    runCatching {
-                                        sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id))
-                                    }.onFailure {
-                                        Toast.makeText(context, "无法打开系统文件选择器：${it.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            WireSecondaryBtn(
+                                icon = Icons.Outlined.FolderOpen,
+                                label = if (safBound) "更换授权目录" else "授权目录直写",
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (safBound) "更换授权目录" else "授权目录直写", fontSize = 12.sp, maxLines = 1)
+                                Toast.makeText(context, MobileAgentAutoConnector.safHintFor(spec.id), Toast.LENGTH_LONG).show()
+                                runCatching { sheetSafLauncher.launch(MobileAgentAutoConnector.buildSafPickerIntent(spec.id)) }
+                                    .onFailure { Toast.makeText(context, "无法打开系统文件选择器：${it.message}", Toast.LENGTH_SHORT).show() }
                             }
                         }
-
                         val primaryDeepLink = deepLinks.firstOrNull()?.takeIf { spec.id != "chatbox" }
                         if (primaryDeepLink != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (!MobileAgentCatalog.openDeepLink(context, primaryDeepLink.uri)) {
-                                        Toast.makeText(context, "未检测到 ${spec.name} 客户端", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            WireSecondaryBtn(
+                                icon = Icons.AutoMirrored.Outlined.Launch,
+                                label = if (spec.id == "dsh-go") "直达模型渠道" else "打开应用",
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = if (spec.id == "dsh-go") "直达模型渠道" else "打开应用",
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                )
+                                if (!MobileAgentCatalog.openDeepLink(context, primaryDeepLink.uri)) {
+                                    Toast.makeText(context, "未检测到 ${spec.name} 客户端", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         } else if (spec.id == "rikkahub" || spec.id == "kelivo") {
-                            OutlinedButton(
-                                onClick = { showQr = true },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("查看导入二维码", fontSize = 12.sp, maxLines = 1)
-                            }
+                            WireSecondaryBtn(Icons.Outlined.QrCode2, "查看导入二维码", Modifier.weight(1f)) { showQr = true }
                         }
                         if (detected.isInstalled && !detected.installedPackage.isNullOrBlank() &&
                             (spec.id == "dsh-go" || (primaryDeepLink == null && spec.id != "rikkahub" && spec.id != "kelivo"))
                         ) {
-                            OutlinedButton(
-                                onClick = { MobileAgentCatalog.launchApp(context, detected.installedPackage) },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("打开 ${spec.name}", fontSize = 12.sp, maxLines = 1)
+                            WireSecondaryBtn(Icons.Outlined.PlayArrow, "打开 ${spec.name}", Modifier.weight(1f)) {
+                                MobileAgentCatalog.launchApp(context, detected.installedPackage)
                             }
                         }
                     }
@@ -1978,5 +1883,24 @@ private fun AgentWireSheet(
             filePrefix = "magpie_${spec.id}_${protocol.id}",
             onDismiss = { showQr = false },
         )
+    }
+}
+
+@Composable
+private fun WireSecondaryBtn(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, fontSize = 12.sp, maxLines = 1)
     }
 }

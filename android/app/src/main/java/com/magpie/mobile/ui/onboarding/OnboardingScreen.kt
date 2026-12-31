@@ -413,22 +413,25 @@ private fun IntroPage() {
         )
         Spacer(Modifier.height(20.dp))
         MagpieCard(cornerRadius = 22.dp) {
-            IntroFeatureRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.Hub,
                 title = "统一本地网关 · 多协议直出",
                 subtitle = "一次配置 OpenAI / Anthropic / Gemini / MCP，80+ 预设与多账号池随时切换。",
+                alignTop = true,
             )
             MagpieCardDivider(indentStart = 54.dp)
-            IntroFeatureRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.SmartToy,
                 title = "面向手机端 Agent 深度适配",
                 subtitle = "开启 dsh-go、RikkaHub、Kelivo、Chatbox、BotDrop、Termux 即自动下发模型配置。",
+                alignTop = true,
             )
             MagpieCardDivider(indentStart = 54.dp)
-            IntroFeatureRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.Extension,
                 title = "社区插件市场 · 签到 · 动画路由",
                 subtitle = "内置 Bun 1.5.0 插件生态与排行榜，支持账号额度一览、每日签到、隐私脱敏与实时路由。",
+                alignTop = true,
             )
         }
     }
@@ -530,25 +533,28 @@ private fun DeveloperAndCommunityPage() {
         }
 
         MagpieCard(cornerRadius = 22.dp) {
-            PlaceholderInfoRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.Forum,
                 title = "交流群",
                 subtitle = "留空待补充",
-                badge = "预留",
+                iconTint = c.fg2,
+                trailing = { PillBadge("预留", bg = c.pill, fg = c.muted) },
             )
             MagpieCardDivider(indentStart = 54.dp)
-            PlaceholderInfoRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.Feedback,
                 title = "反馈频道",
                 subtitle = "留空待补充",
-                badge = "预留",
+                iconTint = c.fg2,
+                trailing = { PillBadge("预留", bg = c.pill, fg = c.muted) },
             )
             MagpieCardDivider(indentStart = 54.dp)
-            PlaceholderInfoRow(
+            OnboardingTileRow(
                 icon = Icons.Outlined.Code,
                 title = "上游核心致谢",
                 subtitle = "核心网关与协议生态源自 yetone/magpie",
-                badge = "开源",
+                iconTint = c.fg2,
+                trailing = { PillBadge("开源", bg = c.pill, fg = c.muted) },
             )
         }
 
@@ -733,67 +739,43 @@ private fun ReadyPage(
 }
 
 @Composable
-private fun IntroFeatureRow(
+private fun OnboardingTileRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    iconBg: Color = MagpieTheme.colors.pill,
+    iconTint: Color = MagpieTheme.colors.fg,
+    alignTop: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = MagpieTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.Top,
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 14.5.dp),
+        verticalAlignment = if (alignTop) Alignment.Top else Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.pill),
+                .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = c.fg, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(3.dp))
-            Text(subtitle, color = c.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(2.5.dp))
+            Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
         }
-    }
-}
-
-@Composable
-private fun PlaceholderInfoRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    badge: String,
-) {
-    val c = MagpieTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(c.pill),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = c.fg2, modifier = Modifier.size(18.dp))
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = c.muted, fontSize = 12.5.sp)
-        }
-        Spacer(Modifier.width(8.dp))
-        PillBadge(badge, bg = c.pill, fg = c.muted)
     }
 }
 
@@ -808,48 +790,29 @@ private fun PermissionRow(
     onAction: () -> Unit,
 ) {
     val c = MagpieTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onAction)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (granted) c.greenSoft else c.pill),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (granted) Icons.Outlined.Check else icon,
-                contentDescription = null,
-                tint = if (granted) c.green else c.fg,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 16.5.sp)
-        }
-        Spacer(Modifier.width(8.dp))
-        Surface(
-            shape = CircleShape,
-            color = if (granted) c.greenSoft else c.ink,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onAction),
-        ) {
-            Text(
-                text = if (granted) grantedLabel else actionLabel,
-                color = if (granted) c.green else c.onInk,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        }
-    }
+    OnboardingTileRow(
+        icon = if (granted) Icons.Outlined.Check else icon,
+        title = title,
+        subtitle = subtitle,
+        iconBg = if (granted) c.greenSoft else c.pill,
+        iconTint = if (granted) c.green else c.fg,
+        onClick = onAction,
+        trailing = {
+            Surface(
+                shape = CircleShape,
+                color = if (granted) c.greenSoft else c.ink,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onAction),
+            ) {
+                Text(
+                    text = if (granted) grantedLabel else actionLabel,
+                    color = if (granted) c.green else c.onInk,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        },
+    )
 }

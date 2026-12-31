@@ -5,57 +5,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-// ---- /api/state (minimal mobile fields + options dedup) ----
-
-@Serializable
-data class StateResponse(
-    val agents: List<AgentInfo> = emptyList(),
-    val served: Int = 0,
-    val gateway: String = "",
-    val gatewayMode: Boolean? = null,
-    val gatewayWhy: String = "",
-    val fx: FxInfo? = null,
-    val fetching: Boolean = false,
-    val optionLists: List<List<Int>> = emptyList(),
-    val options: List<AgentOption> = emptyList(),
-)
-
-@Serializable
-data class AgentInfo(
-    val id: String = "",
-    val name: String = "",
-    val icon: String = "",
-    val wired: Boolean = false,
-    val fields: List<AgentField> = emptyList(),
-)
-
-@Serializable
-data class AgentField(
-    val key: String = "",
-    val label: String = "",
-    val value: String = "",
-    val options: List<AgentOption>? = null,
-    val list: Int = 0, // 1-based index into StateResponse.optionLists
-)
-
-@Serializable
-data class AgentOption(
-    val value: String = "",
-    val label: String = "",
-    val note: String = "",
-    val group: String = "",
-    val free: Boolean = false,
-    val context: Int = 0,
-    val fastFor: String = "",
-)
-
-@Serializable
-data class FxInfo(
-    val rate: Double = 0.0,
-    val at: String = "",
-    val stale: Boolean = false,
-)
-
 // ---- /api/providers ----
 
 @Serializable
@@ -910,37 +859,6 @@ data class PluginPageItem(
     fun titleZh(): String = titles["zh-CN"] ?: titles["zh"] ?: title.ifBlank { name }
 }
 
-// ---- /api/sessions ----
-
-@Serializable
-data class SessionsResponse(
-    val sessions: List<SessionItem> = emptyList(),
-)
-
-@Serializable
-data class SessionItem(
-    val agent: String = "",
-    val name: String = "",
-    val id: String = "",
-    val title: String = "",
-    val start: String = "",
-    val last: String = "",
-    val input: Long = 0,
-    val output: Long = 0,
-    @SerialName("cache_read") val cacheRead: Long = 0,
-    val cost: Double = 0.0,
-    val gateway: Boolean = false,
-    val models: List<SessionModelItem> = emptyList(),
-)
-
-@Serializable
-data class SessionModelItem(
-    val model: String = "",
-    val input: Long = 0,
-    val output: Long = 0,
-    val cost: Double = 0.0,
-)
-
 // ---- /api/masking/summary ----
 
 @Serializable
@@ -1330,7 +1248,7 @@ data class PluginListingItem(
         summary[lang].orEmpty().ifBlank { summary["en"].orEmpty().ifBlank { npm?.description.orEmpty() } }
 }
 
-// ---- /api/settings, /api/davsync, /api/backup/export, /api/library ----
+// ---- /api/settings, /api/davsync, /api/backup/export ----
 
 @Serializable
 data class SettingsSummary(
@@ -1368,17 +1286,6 @@ data class BackupExportResponse(
     val profiles: Int = 0,
     val agents: Int = 0,
     val library: Boolean = false,
-)
-
-@Serializable
-data class LibrarySummary(
-    val instructionsCount: Int = 0,
-    val mcpCount: Int = 0,
-    val skillsCount: Int = 0,
-    val memoryCount: Int = 0,
-    val artifactsCount: Int = 0,
-    val routerOn: Boolean = false,
-    val skillRouterOn: Boolean = false,
 )
 
 // ---- /v1/magpie/agent-config ----

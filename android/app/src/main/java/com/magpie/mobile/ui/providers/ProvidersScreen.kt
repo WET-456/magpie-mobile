@@ -36,16 +36,13 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,8 +80,10 @@ import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
 import com.magpie.mobile.ui.components.GroupedListRow
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieErrorBanner
 import com.magpie.mobile.ui.components.MagpieLogoTile
 import com.magpie.mobile.ui.icons.MagpieIconResolver
 import com.magpie.mobile.ui.components.PillBadge
@@ -154,23 +153,13 @@ fun ProvidersScreen(
     val catalogVersion by app.catalogSync.catalogVersion.collectAsState()
     val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
-    LaunchedEffect(preloadVersion) {
-        if (preloadVersion > 0L) {
+    LaunchedEffect(preloadVersion, catalogVersion) {
+        if (preloadVersion > 0L || catalogVersion > 0L) {
             providers = cache.providers
             if (cache.presets.isNotEmpty()) presets = cache.presets
             pluginSubs = cache.pluginSubs
             groupCount = cache.groupCount
             if (cache.quotasLoaded) quotas = cache.quotas
-            if (cache.providersLoaded) hasLoaded = true
-        }
-    }
-
-    LaunchedEffect(catalogVersion) {
-        if (catalogVersion > 0L) {
-            providers = cache.providers
-            if (cache.presets.isNotEmpty()) presets = cache.presets
-            pluginSubs = cache.pluginSubs
-            groupCount = cache.groupCount
             if (cache.providersLoaded) hasLoaded = true
         }
     }
@@ -322,11 +311,7 @@ fun ProvidersScreen(
             }
 
             if (!errorMsg.isNullOrBlank()) {
-                item {
-                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
-                        Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
-                    }
-                }
+                item { MagpieErrorBanner(errorMsg.orEmpty()) }
             }
 
             if (filtered.isEmpty() && hasLoaded && !loading) {
@@ -656,7 +641,6 @@ private fun CleanProviderRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddProviderSheet(
     app: MagpieApplication,
@@ -686,13 +670,7 @@ private fun AddProviderSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -774,49 +752,21 @@ private fun AddProviderSheet(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = c.pill,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onNavigateToPlugins),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Extension, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("安装更多社区插件", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Kiro · Qoder · WorkBuddy · Cursor · Zed · Factory · MiMo", color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(17.dp))
-                }
-            }
+            AddSheetNavTile(
+                icon = Icons.Outlined.Extension,
+                title = "安装更多社区插件",
+                subtitle = "Kiro · Qoder · WorkBuddy · Cursor · Zed · Factory · MiMo",
+                bg = c.pill,
+                onClick = onNavigateToPlugins,
+            )
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = c.card2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { showPeerDialog = true },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("连接另一台 Magpie（电脑 / 手机互通）", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("同步对方全部模型、路由组与配额，支持手机连电脑及手机互连", color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(17.dp))
-                }
-            }
+            AddSheetNavTile(
+                icon = Icons.Outlined.Devices,
+                title = "连接另一台 Magpie（电脑 / 手机互通）",
+                subtitle = "同步对方全部模型、路由组与配额，支持手机连电脑及手机互连",
+                bg = c.card2,
+                onClick = { showPeerDialog = true },
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 SectionHeaderText("API Key 预设 (${presets.size})", modifier = Modifier.weight(1f))
@@ -884,6 +834,18 @@ private fun AddProviderSheet(
         }
     }
 
+    fun saveNewProvider(payload: kotlinx.serialization.json.JsonObject, okToast: String, onDone: () -> Unit) {
+        scope.launch {
+            safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
+                .onSuccess {
+                    onDone()
+                    Toast.makeText(context, okToast, Toast.LENGTH_SHORT).show()
+                    onProviderSaved(it)
+                }
+                .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
     selectedPreset?.let { preset ->
         AddKeyDialog(
             title = "添加 ${preset.name}",
@@ -893,17 +855,7 @@ private fun AddProviderSheet(
             presetId = preset.id,
             isCustom = false,
             onDismiss = { selectedPreset = null },
-            onSave = { payload ->
-                scope.launch {
-                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
-                        .onSuccess {
-                            selectedPreset = null
-                            Toast.makeText(context, "已添加 ${preset.name}", Toast.LENGTH_SHORT).show()
-                            onProviderSaved(it)
-                        }
-                        .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                }
-            },
+            onSave = { saveNewProvider(it, "已添加 ${preset.name}") { selectedPreset = null } },
         )
     }
 
@@ -916,17 +868,7 @@ private fun AddProviderSheet(
             presetId = "",
             isCustom = true,
             onDismiss = { showCustomDialog = false },
-            onSave = { payload ->
-                scope.launch {
-                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.saveProvider(payload) } }
-                        .onSuccess {
-                            showCustomDialog = false
-                            Toast.makeText(context, "已添加自定义供应商", Toast.LENGTH_SHORT).show()
-                            onProviderSaved(it)
-                        }
-                        .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                }
-            },
+            onSave = { saveNewProvider(it, "已添加自定义供应商") { showCustomDialog = false } },
         )
     }
 
@@ -948,6 +890,38 @@ private fun AddProviderSheet(
             },
             onDismiss = { if (!connectingPeer) showPeerDialog = false },
         )
+    }
+}
+
+@Composable
+private fun AddSheetNavTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    bg: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(subtitle, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(17.dp))
+        }
     }
 }
 

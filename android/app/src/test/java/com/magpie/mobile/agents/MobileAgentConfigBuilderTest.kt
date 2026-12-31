@@ -10,26 +10,15 @@ import java.util.Base64
 class MobileAgentConfigBuilderTest {
 
     @Test
-    fun dshGoSnippetsIncludeNativeChannelCordisPatchAndDeepLinks() {
-        val snippets = MobileAgentConfigBuilder.buildSnippets(
+    fun dshGoQuickFieldsAndDeepLinksMatchProtocols() {
+        val openaiFields = MobileAgentConfigBuilder.buildQuickFields(
             agentId = "dsh-go",
             gatewayUrl = "http://127.0.0.1:3425",
             apiKey = "mgp_test_123",
             model = "deepseek/deepseek-chat",
         )
-        assertEquals(2, snippets.size)
-        assertTrue(snippets[0].content.contains("Base URL: http://127.0.0.1:3425/v1"))
-        assertTrue(snippets[0].content.contains("API Key: mgp_test_123"))
-
-        val yaml = snippets[1].content
-        assertTrue(yaml.contains("dsh-magpie-connect"))
-        assertTrue(yaml.contains("baseUrl: http://127.0.0.1:3425/v1"))
-        assertTrue(yaml.contains("apiKey: mgp_test_123"))
-        assertTrue(yaml.contains("refreshSeconds: 30"))
-        assertTrue(yaml.contains("timeoutMs: 1800000"))
-        assertTrue(yaml.contains("firstEventTimeoutMs: 300000"))
-        assertTrue(yaml.contains("idleTimeoutMs: 180000"))
-        assertTrue(yaml.contains("searchMode: 'mcp'"))
+        assertEquals("http://127.0.0.1:3425/v1", openaiFields.first { it.label == "Base URL" }.value)
+        assertEquals("mgp_test_123", openaiFields.first { it.label == "API Key" }.value)
 
         val links = MobileAgentConfigBuilder.deepLinksFor("dsh-go", "http://127.0.0.1:3425", "mgp_test_123")
         assertTrue(links.any { it.uri == "dshgo://open/models" })
@@ -46,47 +35,33 @@ class MobileAgentConfigBuilderTest {
     }
 
     @Test
-    fun botDropSnippetUsesOpenClawJsonWithMergeMode() {
-        val snippets = MobileAgentConfigBuilder.buildSnippets(
+    fun botDropAndCustomQuickFieldsAndEnvSnippetAreAccurate() {
+        val botFields = MobileAgentConfigBuilder.buildQuickFields(
             agentId = "botdrop",
             gatewayUrl = "http://127.0.0.1:3425/",
             apiKey = "mgp_oc_key",
             model = "openai/gpt-4o",
         )
-        assertEquals(2, snippets.size)
-        assertTrue(snippets[0].content.contains("openclaw onboard --non-interactive"))
-        assertTrue(snippets[0].content.contains("http://127.0.0.1:3425/v1"))
-        assertTrue(snippets[1].title.contains("~/.openclaw/openclaw.json"))
-        assertTrue(snippets[1].content.contains("\"mode\": \"merge\""))
-        assertTrue(snippets[1].content.contains("\"primary\": \"magpie/openai/gpt-4o\""))
-        assertTrue(snippets[1].content.contains("\"api\": \"openai-completions\""))
-    }
+        assertEquals("http://127.0.0.1:3425/v1", botFields.first { it.label == "Base URL" }.value)
+        assertEquals("magpie/openai/gpt-4o", botFields.first { it.label == "主模型 (primary)" }.value)
+        assertEquals("openai-completions", botFields.first { it.label == "Provider API 类型" }.value)
 
-    @Test
-    fun termuxSnippetsCoverClaudeAndSkillsSync() {
-        val snippets = MobileAgentConfigBuilder.buildSnippets(
-            agentId = "termux",
-            gatewayUrl = "http://127.0.0.1:3425",
-            apiKey = "mgp_tx",
-            model = "claude/claude-sonnet-4",
-            termuxSub = TermuxSubAgent.CLAUDE,
-        )
-        assertEquals(2, snippets.size)
-        assertTrue(snippets[0].content.contains("ANTHROPIC_BASE_URL=\"http://127.0.0.1:3425\""))
-        assertTrue(snippets[0].content.contains("ANTHROPIC_API_KEY=\"mgp_tx\""))
-        assertTrue(snippets[1].content.contains("/v1/magpie/skills/pull.sh"))
+        val env = MobileAgentConfigBuilder.buildCustomEnvSnippet("http://127.0.0.1:3425/", "mgp_custom", "claude/sonnet")
+        assertTrue(env.contains("OPENAI_BASE_URL=http://127.0.0.1:3425/v1"))
+        assertTrue(env.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:3425"))
+        assertTrue(env.contains("MODEL=claude/sonnet"))
     }
 
     @Test
     fun rikkaHubQrPayloadMatchesAuthenticShareSheetV1Format() {
-        val snippets = MobileAgentConfigBuilder.buildSnippets(
+        val fields = MobileAgentConfigBuilder.buildQuickFields(
             agentId = "rikkahub",
             gatewayUrl = "http://127.0.0.1:3425",
             apiKey = "mgp_rk",
             model = "gemini/gemini-2.5-pro",
             protocol = AgentProtocol.OPENAI_RESPONSES,
         )
-        assertTrue(snippets.any { it.content.contains("/mcp/magpie/hub/rikkahub") })
+        assertTrue(fields.any { it.value.contains("/mcp/magpie/hub/rikkahub") })
 
         val qr = MobileAgentConfigBuilder.buildQrPayload(
             agentId = "rikkahub",
@@ -162,30 +137,6 @@ class MobileAgentConfigBuilderTest {
         assertTrue(decoded[0].contains("\"type\":\"openai\"") && decoded[0].contains("\"baseUrl\":\"http://127.0.0.1:3425/v1\""))
         assertTrue(decoded[1].contains("\"type\":\"claude\"") && decoded[1].contains("\"apiKey\":\"mgp_kl_all\""))
         assertTrue(decoded[2].contains("\"type\":\"google\"") && decoded[2].contains("\"baseUrl\":\"http://127.0.0.1:3425/v1beta\""))
-    }
-
-    @Test
-    fun mergeCordisPatchYamlInsertsAndIdempotentlyUpdatesPreservingOtherPlugins() {
-        val initial = MobileAgentConfigBuilder.mergeCordisPatchYaml("", "http://127.0.0.1:3425", "mgp_v1")
-        assertTrue(initial.contains("- id: dsh-magpie-connect"))
-        assertTrue(initial.contains("apiKey: mgp_v1"))
-        assertTrue(initial.contains("refreshSeconds: 30"))
-
-        val withOther = """
-            - id: custom-search
-              name: 'custom-search'
-              config:
-                enabled: true
-        """.trimIndent() + "\n"
-        val appended = MobileAgentConfigBuilder.mergeCordisPatchYaml(withOther, "http://127.0.0.1:3425", "mgp_v1")
-        assertTrue(appended.contains("- id: custom-search"))
-        assertTrue(appended.contains("- id: dsh-magpie-connect"))
-
-        val updated = MobileAgentConfigBuilder.mergeCordisPatchYaml(appended, "http://192.168.1.9:3425/", "mgp_v2")
-        assertTrue(updated.contains("- id: custom-search"))
-        assertTrue(updated.contains("baseUrl: http://192.168.1.9:3425/v1"))
-        assertTrue(updated.contains("apiKey: mgp_v2"))
-        assertEquals(1, Regex("- id: dsh-magpie-connect").findAll(updated).count())
     }
 
     @Test

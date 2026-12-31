@@ -17,17 +17,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.magpie.mobile.data.GroupModelRef
 import com.magpie.mobile.data.RoutingGroupItem
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.SegmentedControl
 import com.magpie.mobile.ui.components.magpieSwitchColors
 import com.magpie.mobile.ui.theme.MagpieMono
@@ -98,7 +95,6 @@ fun RoutingGroupRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditGroupSheet(
     initial: RoutingGroupItem?,
@@ -111,13 +107,7 @@ fun EditGroupSheet(
     var routing by remember { mutableStateOf(initial?.routing ?: "smart") }
     var picked by remember { mutableStateOf(initial?.members?.toSet().orEmpty()) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -173,26 +163,24 @@ fun EditGroupSheet(
                     }
                 }
             }
-            Button(
+            MagpieActionButton(
+                label = "保存路由组",
+                enabled = name.isNotBlank() && picked.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val slug = initial?.id ?: name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank {
                         "group-${System.currentTimeMillis() % 10000}"
                     }
-                    val payload = buildJsonObject {
-                        put("id", slug)
-                        put("name", name.trim().ifBlank { slug })
-                        put("routing", routing)
-                        put("members", buildJsonArray { picked.forEach { add(it) } })
-                    }
-                    onSave(payload)
+                    onSave(
+                        buildJsonObject {
+                            put("id", slug)
+                            put("name", name.trim().ifBlank { slug })
+                            put("routing", routing)
+                            put("members", buildJsonArray { picked.forEach { add(it) } })
+                        }
+                    )
                 },
-                enabled = name.isNotBlank() && picked.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
-            ) {
-                Text("保存路由组")
-            }
+            )
         }
     }
 }

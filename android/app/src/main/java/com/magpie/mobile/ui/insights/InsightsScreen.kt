@@ -32,15 +32,11 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -81,6 +77,7 @@ import com.magpie.mobile.data.UsageSeriesPoint
 import com.magpie.mobile.plugins.QuotaPaceMath
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieLogoTile
@@ -1029,7 +1026,6 @@ private fun CenteredHint(text: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RequestLedgerSheet(
     rows: List<UsageRequestRow>,
@@ -1041,13 +1037,7 @@ private fun RequestLedgerSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1113,7 +1103,6 @@ private fun RequestLedgerSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RequestDetailSheet(
     row: UsageRequestRow,
@@ -1121,13 +1110,7 @@ private fun RequestDetailSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -74,18 +74,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -140,9 +137,15 @@ import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieConfirmDialog
+import com.magpie.mobile.ui.components.MagpieErrorBanner
+import com.magpie.mobile.ui.components.MagpieIconStat
 import com.magpie.mobile.ui.components.MagpieLogoTile
+import com.magpie.mobile.ui.components.MagpieSwitchRow
 import com.magpie.mobile.ui.components.PillSearchField
 import com.magpie.mobile.ui.components.ScreenHeader
 import com.magpie.mobile.ui.components.SectionHeaderText
@@ -806,11 +809,7 @@ fun PluginsScreen(
             }
 
             if (!errorMsg.isNullOrBlank()) {
-                item(key = "err") {
-                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
-                        Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
-                    }
-                }
+                item(key = "err") { MagpieErrorBanner(errorMsg.orEmpty()) }
             }
 
             when (tab) {
@@ -1032,104 +1031,49 @@ fun PluginsScreen(
                             }
                         }
 
-                        if (weekPicks.used.isNotEmpty()) {
-                            item(key = "rank-used") {
-                                LeaderboardShelfCard(
-                                    title = "最多使用",
-                                    subtitle = "基于 Magpie 社区近 7 天活跃用户",
-                                    icon = Icons.Outlined.EmojiEvents,
-                                    iconTint = c.amber,
-                                    items = weekPicks.used,
-                                    metricText = { l ->
-                                        val u = PluginMarket.countFor(l, counts)?.users ?: 0
-                                        "${PluginMarket.formatCount(u.toLong())} 人在用"
-                                    },
-                                    actionFor = ::actionFor,
-                                    entryFor = ::entryFor,
-                                    busyKey = busyKey,
-                                    onAction = ::onAction,
-                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
-                                )
-                            }
-                        }
-
-                        if (weekPicks.liked.isNotEmpty()) {
-                            item(key = "rank-liked") {
-                                LeaderboardShelfCard(
-                                    title = "最受欢迎",
-                                    subtitle = "社区用户点赞数最高",
-                                    icon = Icons.Filled.Favorite,
-                                    iconTint = c.red,
-                                    items = weekPicks.liked,
-                                    metricText = { l ->
-                                        val lk = PluginMarket.countFor(l, counts)?.likes ?: 0
-                                        "♥ ${PluginMarket.formatCount(lk.toLong())}"
-                                    },
-                                    actionFor = ::actionFor,
-                                    entryFor = ::entryFor,
-                                    busyKey = busyKey,
-                                    onAction = ::onAction,
-                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
-                                )
-                            }
-                        }
-
-                        if (weekPicks.trending.isNotEmpty()) {
-                            item(key = "rank-trending") {
-                                LeaderboardShelfCard(
-                                    title = "飙升趋势",
-                                    subtitle = "本周新增安装增速最快",
-                                    icon = Icons.AutoMirrored.Outlined.TrendingUp,
-                                    iconTint = c.green,
-                                    items = weekPicks.trending,
-                                    metricText = { l ->
-                                        val f = PluginMarket.countFor(l, counts)?.fresh ?: 0
-                                        "+${PluginMarket.formatCount(f.toLong())} 本周"
-                                    },
-                                    actionFor = ::actionFor,
-                                    entryFor = ::entryFor,
-                                    busyKey = busyKey,
-                                    onAction = ::onAction,
-                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
-                                )
-                            }
-                        }
-
-                        if (weekPicks.downloaded.isNotEmpty()) {
-                            item(key = "rank-downloaded") {
-                                LeaderboardShelfCard(
-                                    title = "本周下载榜",
-                                    subtitle = "npm 仓库近 7 天下载量排行",
-                                    icon = Icons.Outlined.Download,
-                                    iconTint = c.accent,
-                                    items = weekPicks.downloaded,
-                                    metricText = { l ->
-                                        "${PluginMarket.formatCount(l.npm?.weekly ?: 0L)}/周"
-                                    },
-                                    actionFor = ::actionFor,
-                                    entryFor = ::entryFor,
-                                    busyKey = busyKey,
-                                    onAction = ::onAction,
-                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
-                                )
-                            }
-                        }
-
-                        if (weekPicks.featured.isNotEmpty()) {
-                            item(key = "rank-featured") {
-                                LeaderboardShelfCard(
-                                    title = "社区精选榜",
-                                    subtitle = "联网同步统计后自动展示实时用户与下载榜单",
-                                    icon = Icons.Outlined.AutoAwesome,
-                                    iconTint = c.accent,
-                                    items = weekPicks.featured,
-                                    metricText = { l -> PluginMarket.kindOf(l).labelZh },
-                                    actionFor = ::actionFor,
-                                    entryFor = ::entryFor,
-                                    busyKey = busyKey,
-                                    onAction = ::onAction,
-                                    onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
-                                )
+                        data class ShelfSpec(
+                            val key: String,
+                            val title: String,
+                            val subtitle: String,
+                            val icon: ImageVector,
+                            val tint: Color,
+                            val list: List<PluginListingItem>,
+                            val metric: (PluginListingItem) -> String,
+                        )
+                        val shelves = listOf(
+                            ShelfSpec("rank-used", "最多使用", "基于 Magpie 社区近 7 天活跃用户", Icons.Outlined.EmojiEvents, c.amber, weekPicks.used) {
+                                "${PluginMarket.formatCount((PluginMarket.countFor(it, counts)?.users ?: 0).toLong())} 人在用"
+                            },
+                            ShelfSpec("rank-liked", "最受欢迎", "社区用户点赞数最高", Icons.Filled.Favorite, c.red, weekPicks.liked) {
+                                "♥ ${PluginMarket.formatCount((PluginMarket.countFor(it, counts)?.likes ?: 0).toLong())}"
+                            },
+                            ShelfSpec("rank-trending", "飙升趋势", "本周新增安装增速最快", Icons.AutoMirrored.Outlined.TrendingUp, c.green, weekPicks.trending) {
+                                "+${PluginMarket.formatCount((PluginMarket.countFor(it, counts)?.fresh ?: 0).toLong())} 本周"
+                            },
+                            ShelfSpec("rank-downloaded", "本周下载榜", "npm 仓库近 7 天下载量排行", Icons.Outlined.Download, c.accent, weekPicks.downloaded) {
+                                "${PluginMarket.formatCount(it.npm?.weekly ?: 0L)}/周"
+                            },
+                            ShelfSpec("rank-featured", "社区精选榜", "联网同步统计后自动展示实时用户与下载榜单", Icons.Outlined.AutoAwesome, c.accent, weekPicks.featured) {
+                                PluginMarket.kindOf(it).labelZh
+                            },
+                        )
+                        shelves.forEach { s ->
+                            if (s.list.isNotEmpty()) {
+                                item(key = s.key) {
+                                    LeaderboardShelfCard(
+                                        title = s.title,
+                                        subtitle = s.subtitle,
+                                        icon = s.icon,
+                                        iconTint = s.tint,
+                                        items = s.list,
+                                        metricText = s.metric,
+                                        actionFor = ::actionFor,
+                                        entryFor = ::entryFor,
+                                        busyKey = busyKey,
+                                        onAction = ::onAction,
+                                        onOpen = { l -> detail = PluginDetail(l, entryFor(l)) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1197,7 +1141,6 @@ fun PluginsScreen(
             pluginPage = livePage,
             canSignIn = liveEntry?.let { canSignIn(it, liveListing, matchedSubs) } == true,
             mcpToolsUrl = mcpToolsUrl,
-            action = liveListing?.let { actionFor(it) },
             bunReady = bunReady,
             busy = busyKey != null && (busyKey == liveListing?.`package` || busyKey == liveEntry?.spec),
             onToggleLike = {
@@ -1317,27 +1260,21 @@ fun PluginsScreen(
 
     removeTarget?.let { e ->
         val titleName = PluginMarket.shownName(e, listingFor(e))
-        AlertDialog(
-            onDismissRequest = { removeTarget = null },
-            containerColor = c.sheet,
-            title = { Text("卸载 $titleName？", color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    if (e.providers.isNotEmpty() || subsFor(e).isNotEmpty()) "它登录的订阅账号会随插件保留，重新安装后可继续使用。" else "插件会从 Magpie 中移除。",
-                    color = c.fg2,
-                    fontSize = 13.5.sp,
-                )
+        MagpieConfirmDialog(
+            title = "卸载 $titleName？",
+            message = if (e.providers.isNotEmpty() || subsFor(e).isNotEmpty()) {
+                "它登录的订阅账号会随插件保留，重新安装后可继续使用。"
+            } else {
+                "插件会从 Magpie 中移除。"
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    removeTarget = null
-                    detail = null
-                    runOp(e.spec, "remove", e.spec, okMsg = "已卸载 $titleName")
-                }) { Text("卸载", color = c.red, fontWeight = FontWeight.SemiBold) }
+            confirmLabel = "卸载",
+            destructive = true,
+            onConfirm = {
+                removeTarget = null
+                detail = null
+                runOp(e.spec, "remove", e.spec, okMsg = "已卸载 $titleName")
             },
-            dismissButton = {
-                TextButton(onClick = { removeTarget = null }) { Text("取消", color = c.muted) }
-            },
+            onDismiss = { removeTarget = null },
         )
     }
 
@@ -1584,9 +1521,9 @@ private fun TodayPickHeroCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            stat?.users?.takeIf { it > 0 }?.let { CommunityUsersBadge(it) }
-            stat?.likes?.takeIf { it > 0 }?.let { CommunityLikesBadge(it, liked = false) }
-            listing.npm?.weekly?.takeIf { it > 0 }?.let { WeeklyDownloads(it) }
+            stat?.users?.takeIf { it > 0 }?.let { MagpieIconStat(Icons.Outlined.Group, PluginMarket.formatCount(it.toLong()), mono = true) }
+            stat?.likes?.takeIf { it > 0 }?.let { MagpieIconStat(Icons.Outlined.FavoriteBorder, PluginMarket.formatCount(it.toLong()), iconSize = 11.5.dp, mono = true) }
+            listing.npm?.weekly?.takeIf { it > 0 }?.let { MagpieIconStat(Icons.Outlined.Download, "${PluginMarket.formatCount(it)}/周") }
             VersionLabel(listing, entry)
         }
     }
@@ -1775,42 +1712,24 @@ private fun PluginListingCard(
             if (desktopOnly) PmChip(desktopReason ?: "桌面", bg = c.pill, fg = c.muted)
             if (listing.github != null) {
                 PmChip("GitHub 社区", bg = c.amberSoft, fg = c.amber)
-                if (listing.github.stars > 0) GithubStars(listing.github.stars)
+                if (listing.github.stars > 0) MagpieIconStat(Icons.Outlined.StarOutline, PluginMarket.formatCount(listing.github.stars.toLong()))
             }
-            stat?.users?.takeIf { it > 0 }?.let { CommunityUsersBadge(it) }
-            stat?.likes?.takeIf { it > 0 }?.let { CommunityLikesBadge(it, liked = liked) }
-            listing.npm?.weekly?.takeIf { it > 0 }?.let { WeeklyDownloads(it) }
+            stat?.users?.takeIf { it > 0 }?.let { MagpieIconStat(Icons.Outlined.Group, PluginMarket.formatCount(it.toLong()), mono = true) }
+            stat?.likes?.takeIf { it > 0 }?.let {
+                MagpieIconStat(
+                    icon = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    text = PluginMarket.formatCount(it.toLong()),
+                    tint = if (liked) c.red else c.muted,
+                    iconSize = 11.5.dp,
+                    mono = true,
+                )
+            }
+            listing.npm?.weekly?.takeIf { it > 0 }?.let { MagpieIconStat(Icons.Outlined.Download, "${PluginMarket.formatCount(it)}/周") }
             VersionLabel(listing, entry)
             if (entry?.error?.isNotBlank() == true && !entry.off) PmChip("未加载", bg = c.redSoft, fg = c.red)
             else if (entry?.off == true) PmChip("已停用", bg = c.pill, fg = c.muted)
             if (listing.replaces.isNotBlank()) PmChip("替代内置", bg = c.accentSoft, fg = c.accent)
         }
-    }
-}
-
-@Composable
-private fun CommunityUsersBadge(users: Int) {
-    val c = MagpieTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-        Icon(Icons.Outlined.Group, contentDescription = null, tint = c.muted, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(2.5.dp))
-        Text(PluginMarket.formatCount(users.toLong()), color = c.muted, fontSize = 11.sp, fontFamily = MagpieMono)
-    }
-}
-
-@Composable
-private fun CommunityLikesBadge(likes: Int, liked: Boolean) {
-    val c = MagpieTheme.colors
-    val tint = if (liked) c.red else c.muted
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-        Icon(
-            imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(11.5.dp),
-        )
-        Spacer(Modifier.width(2.5.dp))
-        Text(PluginMarket.formatCount(likes.toLong()), color = tint, fontSize = 11.sp, fontFamily = MagpieMono)
     }
 }
 
@@ -1865,26 +1784,6 @@ private fun VersionLabel(listing: PluginListingItem, entry: PluginEntryItem?) {
         fontWeight = if (up) FontWeight.Medium else FontWeight.Normal,
         modifier = Modifier.padding(top = 1.dp),
     )
-}
-
-@Composable
-private fun WeeklyDownloads(n: Long) {
-    val c = MagpieTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-        Icon(Icons.Outlined.Download, contentDescription = null, tint = c.muted, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(2.dp))
-        Text("${PluginMarket.formatCount(n)}/周", color = c.muted, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun GithubStars(stars: Int) {
-    val c = MagpieTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-        Icon(Icons.Outlined.StarOutline, contentDescription = null, tint = c.muted, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(2.dp))
-        Text(PluginMarket.formatCount(stars.toLong()), color = c.muted, fontSize = 11.sp)
-    }
 }
 
 @Composable
@@ -2292,7 +2191,7 @@ private fun builtinGlyph(id: String): ImageVector = when (id) {
 // Detail sheet (plugins.js detail(): big pm-logo, facts, options, tools, README, actions)
 // ---------------------------------------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PluginDetailSheet(
     app: MagpieApplication,
@@ -2305,7 +2204,6 @@ private fun PluginDetailSheet(
     pluginPage: PluginPageItem?,
     canSignIn: Boolean,
     mcpToolsUrl: String,
-    action: PluginCardAction?,
     bunReady: Boolean,
     busy: Boolean,
     onToggleLike: () -> Unit,
@@ -2352,13 +2250,7 @@ private fun PluginDetailSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2487,27 +2379,14 @@ private fun PluginDetailSheet(
                     subsWithOptions.forEach { sub ->
                         sub.options.forEach { opt ->
                             if (rowIdx++ > 0) MagpieCardDivider(indentStart = 14.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onToggleProviderOption(sub.pid, opt.key, !opt.on) }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(opt.labelZh(), color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                                    val desc = opt.descriptionZh()
-                                    if (desc.isNotBlank()) {
-                                        Text(desc, color = c.muted, fontSize = 11.5.sp)
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Switch(
-                                    checked = opt.on,
-                                    onCheckedChange = { onToggleProviderOption(sub.pid, opt.key, it) },
-                                    colors = magpieSwitchColors(),
-                                )
-                            }
+                            MagpieSwitchRow(
+                                title = opt.labelZh(),
+                                subtitle = opt.descriptionZh().takeIf { it.isNotBlank() },
+                                checked = opt.on,
+                                horizontalPadding = 14.dp,
+                                verticalPadding = 11.dp,
+                                onCheckedChange = { onToggleProviderOption(sub.pid, opt.key, it) },
+                            )
                         }
                     }
                 }
@@ -2566,25 +2445,18 @@ private fun PluginDetailSheet(
 
             // Primary action
             when {
-                entry == null -> PrimaryButton("安装插件", Icons.Outlined.Download, enabled = !busy, onClick = onInstall)
-                PluginMarket.hasUpdate(entry) -> PrimaryButton("更新到 v${entry.latest}", Icons.Outlined.Upgrade, enabled = !busy, onClick = onUpgrade)
-                onOpenPage != null && pluginPage != null -> PrimaryButton(
-                    label = "打开「${pluginPage.titleZh()}」页面",
-                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                    enabled = !busy,
-                    onClick = onOpenPage,
-                )
-                canSignIn && onManageAccounts != null -> PrimaryButton(
-                    label = "打开账号与模型管理",
-                    icon = Icons.Outlined.ManageAccounts,
-                    enabled = !busy,
-                    onClick = onManageAccounts,
-                )
-                canSignIn -> PrimaryButton(
+                entry == null -> MagpieActionButton("安装插件", onInstall, Modifier.fillMaxWidth(), Icons.Outlined.Download, enabled = !busy, height = 46.dp, cornerRadius = 16.dp)
+                PluginMarket.hasUpdate(entry) -> MagpieActionButton("更新到 v${entry.latest}", onUpgrade, Modifier.fillMaxWidth(), Icons.Outlined.Upgrade, enabled = !busy, height = 46.dp, cornerRadius = 16.dp)
+                onOpenPage != null && pluginPage != null -> MagpieActionButton("打开「${pluginPage.titleZh()}」页面", onOpenPage, Modifier.fillMaxWidth(), Icons.AutoMirrored.Outlined.OpenInNew, enabled = !busy, height = 46.dp, cornerRadius = 16.dp)
+                canSignIn && onManageAccounts != null -> MagpieActionButton("打开账号与模型管理", onManageAccounts, Modifier.fillMaxWidth(), Icons.Outlined.ManageAccounts, enabled = !busy, height = 46.dp, cornerRadius = 16.dp)
+                canSignIn -> MagpieActionButton(
                     label = if (matchedSubs.isNotEmpty() && matchedSubs.all { it.signedIn }) "管理 / 重新登录订阅账号" else "登录订阅账号",
+                    onClick = onSignIn,
+                    modifier = Modifier.fillMaxWidth(),
                     icon = Icons.AutoMirrored.Outlined.Login,
                     enabled = !busy,
-                    onClick = onSignIn,
+                    height = 46.dp,
+                    cornerRadius = 16.dp,
                 )
             }
 
@@ -2617,31 +2489,18 @@ private fun PluginDetailSheet(
             if (entry != null) {
                 val isLocalPath = entry.spec.startsWith("/") || entry.spec.startsWith("file://")
                 if (!isLocalPath && !entry.pinned) {
-                    Row(
+                    MagpieSwitchRow(
+                        title = "自动更新此插件",
+                        subtitle = if (entry.autoWanted) "内核将定期检查并静默升级到最新版本" else "发现新版本时仅提示，等待手动更新",
+                        checked = entry.autoWanted,
+                        enabled = !busy,
+                        horizontalPadding = 14.dp,
+                        verticalPadding = 10.dp,
                         modifier = Modifier
-                            .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(c.card2)
-                            .clickable(enabled = !busy) { onToggleAutoUpdate(!entry.autoWanted) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("自动更新此插件", color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = if (entry.autoWanted) "内核将定期检查并静默升级到最新版本" else "发现新版本时仅提示，等待手动更新",
-                                color = c.muted,
-                                fontSize = 11.5.sp,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = entry.autoWanted,
-                            onCheckedChange = { onToggleAutoUpdate(it) },
-                            enabled = !busy,
-                            colors = magpieSwitchColors(),
-                        )
-                    }
+                            .background(c.card2),
+                        onCheckedChange = onToggleAutoUpdate,
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
@@ -2710,7 +2569,6 @@ private fun PluginDetailSheet(
 // Native Plugin JSON Options Editor (`POST /api/plugins/options`)
 // ---------------------------------------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PluginOptionsSheet(
     app: MagpieApplication,
@@ -2732,13 +2590,7 @@ private fun PluginOptionsSheet(
     var draft by remember(initialText) { mutableStateOf(initialText) }
     var parseErr by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2778,25 +2630,22 @@ private fun PluginOptionsSheet(
                         Text("恢复默认", color = c.red, fontSize = 13.sp)
                     }
                 }
-                Button(
+                MagpieActionButton(
+                    label = "保存并生效",
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         val parsed: JsonElement? = runCatching { app.api.json.parseToJsonElement(draft.ifBlank { "{}" }) }.getOrElse {
                             parseErr = "JSON 格式有误: ${it.message}"
-                            return@Button
+                            return@MagpieActionButton
                         }
                         if (parsed !is JsonObject) {
                             parseErr = "插件参数必须是 JSON 对象 ({ ... })"
-                            return@Button
+                            return@MagpieActionButton
                         }
                         onSave(parsed)
                     },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("保存并生效", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                }
+                )
             }
         }
     }
@@ -3099,23 +2948,6 @@ private fun CompatibilityNote(tier: MobilePluginTier?, bunReady: Boolean) {
             .padding(horizontal = 14.dp, vertical = 11.dp),
     ) {
         Text(text, color = fg, fontSize = 12.5.sp, lineHeight = 18.sp)
-    }
-}
-
-@Composable
-private fun PrimaryButton(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
-    val c = MagpieTheme.colors
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-        contentPadding = PaddingValues(vertical = 13.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

@@ -3,7 +3,6 @@ package com.magpie.mobile.agents
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.DrawableRes
@@ -186,11 +185,6 @@ object MobileAgentCatalog {
             false
         }
 
-    fun loadInstalledAppIcon(context: Context, packageName: String?): Drawable? {
-        if (packageName.isNullOrBlank()) return null
-        return runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
-    }
-
     fun launchApp(context: Context, packageName: String): Boolean =
         runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
@@ -205,18 +199,6 @@ object MobileAgentCatalog {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-    fun runInTermux(context: Context, command: String): Boolean =
-        runCatching {
-            val intent = Intent("com.termux.RUN_COMMAND").apply {
-                setClassName("com.termux", "com.termux.app.RunCommandService")
-                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-                putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-lc", command))
-                putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
-            }
-            context.startService(intent)
             true
         }.getOrDefault(false)
 

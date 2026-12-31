@@ -423,7 +423,7 @@ class MagpieApiClientTest {
                 """[{"provider":"codearts","user":"iam::01a2b7b5","plan":"体验版","windows":[{"name":"总积分","used":97.4}]}]""",
             ),
         )
-        val refreshed = api.refreshAccountQuota("codearts", "iam::01a2b7b5")
+        val refreshed = api.refreshQuota("codearts", "iam::01a2b7b5")
         assertEquals(1, refreshed.size)
         val refreshReq = server.takeRequest()
         assertEquals("POST", refreshReq.method)

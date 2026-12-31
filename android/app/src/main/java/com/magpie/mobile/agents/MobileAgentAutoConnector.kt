@@ -16,7 +16,6 @@ enum class AutoConnectMode(val badge: String, val ctaLabel: String) {
     PLUGIN_BRIDGE("插件接入", "导出桥接插件 (.tgz)"),
     DEEPLINK_WRITE("深链直导", "一键直写 Chatbox"),
     RUN_COMMAND_OR_SAF("自动写入", "一键写入配置"),
-    SAF_DIRECT_WRITE("SAF 直写", "一键写入配置"),
     SMART_SHARE_IMPORT("一键导入", "一键同步导入"),
     DEEPLINK_HANDOFF("快速直达", "复制并打开"),
     CLIPBOARD_SYNC("一键复制", "一键复制配置"),
@@ -56,14 +55,12 @@ object MobileAgentAutoConnector {
         agentId == "botdrop" || agentId == "termux"
 
     fun safAuthorityFor(agentId: String): String? = when (agentId) {
-        "dsh-go" -> "io.github.ccch1mneyyy.dsh_app.documents"
         "botdrop" -> "app.botdrop.documents"
         "termux" -> "com.termux.documents"
         else -> null
     }
 
     fun safHintFor(agentId: String): String = when (agentId) {
-        "dsh-go" -> "在系统文件选择器左侧菜单选择「dsh-go」目录（首次授权后永久免选，后续一键静默更新 cordis.patch.yml）"
         "botdrop" -> "在系统文件选择器左侧菜单选择「BotDrop」主目录（首次授权后永久免选，自动合并写入 .openclaw/openclaw.json）"
         "termux" -> "在系统文件选择器左侧菜单选择「Termux」主目录（首次授权后永久免选，自动写入对应 CLI 配置文件）"
         else -> ""
@@ -216,7 +213,7 @@ object MobileAgentAutoConnector {
             "rikkahub" -> connectRikkaHub(context, agent, gatewayUrl, apiKey, protocol, model)
             "kelivo" -> connectKelivo(context, agent, gatewayUrl, apiKey, protocol, kelivoAllProtocols, model)
             "cherrystudio" -> connectCherryStudio(context, agent, gatewayUrl, apiKey, protocol)
-            else -> connectCustom(context, gatewayUrl, apiKey, model, protocol)
+            else -> connectCustom(context, gatewayUrl, apiKey, model)
         }
         if (outcome.ok) {
             app.prefs.setAgentLastSyncedAt(agentId)
@@ -246,50 +243,50 @@ object MobileAgentAutoConnector {
         val model = selectedModel.ifBlank { exposedModels.firstOrNull().orEmpty() }
 
         val ok = when (agentId) {
-            "botdrop" -> withContext(Dispatchers.IO) {
-                runCatching {
-                    val existing = readTextFromSafTree(context, treeUri, ".openclaw/openclaw.json").orEmpty()
-                    val merged = MobileAgentConfigBuilder.mergeOpenClawJson(
-                        existingJson = existing,
-                        gatewayUrl = gatewayUrl,
-                        apiKey = apiKey,
-                        model = model,
-                        protocol = protocol,
-                        exposedModels = exposedModels,
-                    )
-                    writeTextToSafTree(context, treeUri, ".openclaw/openclaw.json", merged, "application/json")
-                }.getOrDefault(false)
-            }
-            "termux" -> {
-                val gatewayFiles: Map<String, String> = runCatching {
-                    val resp = app.api.generateAgentConfig(termuxSub.id, gatewayUrl, apiKey, model)
-                    resp.files.associate { it.path to it.content }
-                }.getOrDefault(emptyMap())
-                val targetFiles = MobileAgentConfigBuilder.buildTermuxAutoFiles(
-                    sub = termuxSub,
-                    gatewayUrl = gatewayUrl,
-                    apiKey = apiKey,
-                    model = model,
-                    gatewayFiles = gatewayFiles,
-                )
-                withContext(Dispatchers.IO) {
-                    var wroteAny = false
-                    targetFiles.forEach { (rel, content) ->
-                        val mime = if (rel.endsWith(".json")) "application/json" else "text/plain"
-                        if (runCatching { writeTextToSafTree(context, treeUri, rel, content, mime) }.getOrDefault(false)) {
-                            wroteAny = true
-                        }
-                    }
-                    wroteAny
-                }
-            }
+            "botdrop" -> mergeBotDropViaSaf(context, treeUri, gatewayUrl, apiKey, model, protocol, exposedModels)
+            "termux" -> writeFilesViaSaf(context, treeUri, buildTermuxTargetFiles(app, termuxSub, gatewayUrl, apiKey, model)).isNotEmpty()
             else -> false
         }
-        if (ok) {
-            app.prefs.setAgentLastSyncedAt(agentId)
-        }
+        if (ok) app.prefs.setAgentLastSyncedAt(agentId)
         return ok
     }
+
+    private suspend fun mergeBotDropViaSaf(
+        context: Context,
+        treeUri: Uri,
+        gatewayUrl: String,
+        apiKey: String,
+        model: String,
+        protocol: AgentProtocol,
+        exposedModels: List<String>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = readTextFromSafTree(context, treeUri, ".openclaw/openclaw.json").orEmpty()
+            val merged = MobileAgentConfigBuilder.mergeOpenClawJson(existing, gatewayUrl, apiKey, model, protocol, exposedModels)
+            writeTextToSafTree(context, treeUri, ".openclaw/openclaw.json", merged, "application/json")
+        }.getOrDefault(false)
+    }
+
+    private suspend fun buildTermuxTargetFiles(
+        app: MagpieApplication,
+        sub: TermuxSubAgent,
+        gatewayUrl: String,
+        apiKey: String,
+        model: String,
+    ): Map<String, String> {
+        val gatewayFiles = runCatching {
+            app.api.generateAgentConfig(sub.id, gatewayUrl, apiKey, model).files.associate { it.path to it.content }
+        }.getOrDefault(emptyMap())
+        return MobileAgentConfigBuilder.buildTermuxAutoFiles(sub, gatewayUrl, apiKey, model, gatewayFiles)
+    }
+
+    private suspend fun writeFilesViaSaf(context: Context, treeUri: Uri, files: Map<String, String>): List<String> =
+        withContext(Dispatchers.IO) {
+            files.mapNotNull { (rel, content) ->
+                val mime = if (rel.endsWith(".json")) "application/json" else "text/plain"
+                if (runCatching { writeTextToSafTree(context, treeUri, rel, content, mime) }.getOrDefault(false)) "~/$rel" else null
+            }
+        }
 
     private fun connectChatbox(
         context: Context,
@@ -354,29 +351,14 @@ object MobileAgentAutoConnector {
 
         // 2. Fallback to persisted BotDrop DocumentsProvider IPC if already granted
         val safUriStr = app.prefs.agentSafTreeUri("botdrop")
-        if (hasPersistedSafGrant(context, safUriStr)) {
-            val treeUri = Uri.parse(safUriStr)
-            val written = withContext(Dispatchers.IO) {
-                runCatching {
-                    val existing = readTextFromSafTree(context, treeUri, ".openclaw/openclaw.json").orEmpty()
-                    val merged = MobileAgentConfigBuilder.mergeOpenClawJson(
-                        existingJson = existing,
-                        gatewayUrl = gatewayUrl,
-                        apiKey = apiKey,
-                        model = model,
-                        protocol = protocol,
-                        exposedModels = exposedModels,
-                    )
-                    writeTextToSafTree(context, treeUri, ".openclaw/openclaw.json", merged, "application/json")
-                }.getOrDefault(false)
-            }
-            if (written) {
-                return AutoConnectOutcome(
-                    ok = true,
-                    headline = "已自动写入 ~/.openclaw/openclaw.json",
-                    detail = "已合并更新 Magpie 网关与 ${exposedModels.size.coerceAtLeast(1)} 个模型配置，在 BotDrop 中即可直接使用。",
-                )
-            }
+        if (hasPersistedSafGrant(context, safUriStr) &&
+            mergeBotDropViaSaf(context, Uri.parse(safUriStr), gatewayUrl, apiKey, model, protocol, exposedModels)
+        ) {
+            return AutoConnectOutcome(
+                ok = true,
+                headline = "已自动写入 ~/.openclaw/openclaw.json",
+                detail = "已合并更新 Magpie 网关与 ${exposedModels.size.coerceAtLeast(1)} 个模型配置，在 BotDrop 中即可直接使用。",
+            )
         }
 
         return AutoConnectOutcome(
@@ -397,19 +379,7 @@ object MobileAgentAutoConnector {
         model: String,
         sub: TermuxSubAgent,
     ): AutoConnectOutcome {
-        // Ask Magpie Go backend for authentic agent config files when supported
-        val gatewayFiles: Map<String, String> = runCatching {
-            val resp = app.api.generateAgentConfig(sub.id, gatewayUrl, apiKey, model)
-            resp.files.associate { it.path to it.content }
-        }.getOrDefault(emptyMap())
-
-        val targetFiles = MobileAgentConfigBuilder.buildTermuxAutoFiles(
-            sub = sub,
-            gatewayUrl = gatewayUrl,
-            apiKey = apiKey,
-            model = model,
-            gatewayFiles = gatewayFiles,
-        )
+        val targetFiles = buildTermuxTargetFiles(app, sub, gatewayUrl, apiKey, model)
 
         // 1. Prefer official Termux RunCommandService IPC first (Android 17+ safe, zero direct storage write)
         val script = MobileAgentConfigBuilder.buildPosixFilesWriteScript(targetFiles)
@@ -431,17 +401,7 @@ object MobileAgentAutoConnector {
         // 2. Fallback to persisted Termux DocumentsProvider IPC if already granted
         val safUriStr = app.prefs.agentSafTreeUri("termux")
         if (hasPersistedSafGrant(context, safUriStr)) {
-            val treeUri = Uri.parse(safUriStr)
-            val writtenPaths = withContext(Dispatchers.IO) {
-                val okList = mutableListOf<String>()
-                targetFiles.forEach { (rel, content) ->
-                    val mime = if (rel.endsWith(".json")) "application/json" else "text/plain"
-                    if (runCatching { writeTextToSafTree(context, treeUri, rel, content, mime) }.getOrDefault(false)) {
-                        okList += "~/$rel"
-                    }
-                }
-                okList
-            }
+            val writtenPaths = writeFilesViaSaf(context, Uri.parse(safUriStr), targetFiles)
             if (writtenPaths.isNotEmpty()) {
                 return AutoConnectOutcome(
                     ok = true,
@@ -580,10 +540,8 @@ object MobileAgentAutoConnector {
         gatewayUrl: String,
         apiKey: String,
         model: String,
-        protocol: AgentProtocol,
     ): AutoConnectOutcome {
-        val snippet = MobileAgentConfigBuilder.buildSnippets("custom", gatewayUrl, apiKey, model, protocol = protocol)
-            .firstOrNull()?.content.orEmpty()
+        val snippet = MobileAgentConfigBuilder.buildCustomEnvSnippet(gatewayUrl, apiKey, model)
         copyToClipboard(context, "Magpie Gateway Config", snippet, "")
         return AutoConnectOutcome(
             ok = true,

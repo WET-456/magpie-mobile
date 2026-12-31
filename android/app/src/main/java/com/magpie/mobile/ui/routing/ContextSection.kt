@@ -75,7 +75,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.magpie.mobile.data.PromptInfo
 import com.magpie.mobile.data.PromptItem
-import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieMenuAction
 import com.magpie.mobile.ui.components.MagpiePopupMenu

@@ -21,8 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,8 +51,10 @@ import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.data.MaskingPreviewResponse
 import com.magpie.mobile.data.MaskingSummaryResponse
 import com.magpie.mobile.data.SettingsSummary
+import com.magpie.mobile.ui.components.MagpieActionButton
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieErrorBanner
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.ScreenHeader
 import com.magpie.mobile.ui.components.SectionHeaderText
@@ -152,11 +152,7 @@ fun MaskingScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!errorMsg.isNullOrBlank()) {
-                item {
-                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
-                        Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
-                    }
-                }
+                item { MagpieErrorBanner(errorMsg.orEmpty()) }
             }
 
             val s = summary ?: MaskingSummaryResponse()
@@ -238,7 +234,11 @@ fun MaskingScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Button(
+                        MagpieActionButton(
+                            label = if (previewBusy) "测试中…" else "预览脱敏结果",
+                            enabled = gatewayReady && previewInput.isNotBlank(),
+                            busy = previewBusy,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 previewBusy = true
                                 scope.launch {
@@ -248,13 +248,7 @@ fun MaskingScreen(
                                     previewBusy = false
                                 }
                             },
-                            enabled = gatewayReady && !previewBusy && previewInput.isNotBlank(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(if (previewBusy) "测试中…" else "预览脱敏结果", fontSize = 13.5.sp)
-                        }
+                        )
                         previewResult?.let { res ->
                             Box(
                                 modifier = Modifier

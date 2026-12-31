@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,19 +20,14 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.OpenInBrowser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +52,8 @@ import com.magpie.mobile.data.PluginSignInPrompt
 import com.magpie.mobile.data.PluginSubItem
 import com.magpie.mobile.data.SignInState
 import com.magpie.mobile.plugins.PluginMarket
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieLogoTile
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.copyToClipboard
@@ -86,7 +82,6 @@ sealed interface SignInTarget {
  *   multi-method selection, interactive prompt Q&A, keyless 1-tap public auth (OpenCode Zen Free),
  *   Device Code, OAuth polling, and YunX-style Desktop-UA built-in Auth Browser.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedSignInSheet(
     app: MagpieApplication,
@@ -357,13 +352,7 @@ fun UnifiedSignInSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -605,26 +594,24 @@ fun UnifiedSignInSheet(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Button(
+                        MagpieActionButton(
+                            label = "桌面 UA 浏览器登录（自动获取并提交）",
+                            icon = Icons.Outlined.DesktopWindows,
+                            enabled = !busy && (customBrowserInput.isNotBlank() || webLoginProfile != null),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 val raw = customBrowserInput.trim().ifBlank { webLoginProfile?.loginUrl.orEmpty() }
                                 if (raw.isNotBlank()) {
-                                    val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
                                     browserMode = AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
-                                    browserUrl = normalized
+                                    browserUrl = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
                                 }
                             },
-                            enabled = !busy && (customBrowserInput.isNotBlank() || webLoginProfile != null),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("桌面 UA 浏览器登录（自动获取并提交）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        }
+                        )
                     }
-                    Button(
+                    MagpieActionButton(
+                        label = "下一步",
+                        enabled = !busy && promptValue.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scope.launch {
                                 busy = true
@@ -638,13 +625,7 @@ fun UnifiedSignInSheet(
                                 busy = false
                             }
                         },
-                        enabled = !busy && promptValue.isNotBlank(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("下一步")
-                    }
+                    )
                 }
             }
 
@@ -687,7 +668,10 @@ fun UnifiedSignInSheet(
                         Spacer(Modifier.width(5.dp))
                         Text("桌面自动取态", fontSize = 12.5.sp)
                     }
-                    Button(
+                    MagpieActionButton(
+                        label = "确认提交",
+                        enabled = !busy && keyOrCookieInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 busy = true
@@ -697,19 +681,11 @@ fun UnifiedSignInSheet(
                                 }.onSuccess {
                                     Toast.makeText(context, "已登录 $displayName", Toast.LENGTH_SHORT).show()
                                     onDone()
-                                }.onFailure {
-                                    errorMsg = it.message ?: "提交失败"
-                                }
+                                }.onFailure { errorMsg = it.message ?: "提交失败" }
                                 busy = false
                             }
                         },
-                        enabled = !busy && keyOrCookieInput.isNotBlank(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("确认提交", fontSize = 13.sp)
-                    }
+                    )
                 }
             }
 
@@ -768,19 +744,15 @@ fun UnifiedSignInSheet(
                         }
 
                         if (st.url.isNotBlank()) {
-                            Button(
+                            MagpieActionButton(
+                                label = "使用内置桌面 UA 浏览器登录（自动完成）",
+                                icon = Icons.Outlined.DesktopWindows,
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     browserMode = AuthBrowserMode.OAUTH_AUTO
                                     browserUrl = st.url
                                 },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("使用内置桌面 UA 浏览器登录（自动完成）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            }
+                            )
                             OutlinedButton(
                                 onClick = { openExternalAuthBrowser(context, st.url) },
                                 shape = RoundedCornerShape(14.dp),
@@ -801,7 +773,10 @@ fun UnifiedSignInSheet(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(
+                            MagpieActionButton(
+                                label = "提交授权结果",
+                                enabled = callbackInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     scope.launch {
                                         runCatching { app.api.submitSignInCallback(st.id, callbackInput.trim()) }
@@ -812,13 +787,7 @@ fun UnifiedSignInSheet(
                                             .onFailure { errorMsg = it.message ?: "提交失败" }
                                     }
                                 },
-                                enabled = callbackInput.isNotBlank(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("提交授权结果", fontSize = 13.sp)
-                            }
+                            )
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

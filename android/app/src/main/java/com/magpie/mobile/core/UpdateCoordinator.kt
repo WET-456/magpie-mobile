@@ -201,10 +201,6 @@ class UpdateCoordinator(
         _state.update { it.copy(appRelease = null) }
     }
 
-    fun resetDownloadState() {
-        _state.update { it.copy(appDownload = AppDownloadState.Idle) }
-    }
-
     fun downloadAndPrepareApk(release: AppReleaseInfo) {
         if (release.apkUrl.isBlank()) {
             _state.update { it.copy(appDownload = AppDownloadState.Failed("未找到正式版 APK 下载链接")) }

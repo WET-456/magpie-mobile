@@ -1,7 +1,6 @@
 package com.magpie.mobile.agents
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -261,246 +260,20 @@ object MobileAgentConfigBuilder {
         else -> emptyList()
     }
 
-    fun buildSnippets(
-        agentId: String,
-        gatewayUrl: String,
-        apiKey: String,
-        model: String = "",
-        termuxSub: TermuxSubAgent = TermuxSubAgent.CLAUDE,
-        protocol: AgentProtocol = AgentProtocol.OPENAI_CHAT,
-    ): List<AgentConfigSnippet> {
+    fun buildCustomEnvSnippet(gatewayUrl: String, apiKey: String, model: String = ""): String {
         val base = gatewayUrl.trimEnd('/')
         val key = apiKey.ifBlank { "magpie" }
         val modelId = model.ifBlank { "default" }
-        val mcpHub = "$base/mcp/magpie/hub/$agentId"
-
-        return when (agentId) {
-            "dsh-go" -> listOf(
-                AgentConfigSnippet(
-                    title = "方式一：dsh-go 原生模型渠道（推荐）",
-                    content = """
-                        名称: Magpie
-                        协议: ${when (protocol) { AgentProtocol.ANTHROPIC -> "Anthropic"; AgentProtocol.OPENAI_RESPONSES -> "Responses"; else -> "OpenAI" }}
-                        Base URL: ${if (protocol == AgentProtocol.ANTHROPIC) base else "$base/v1"}
-                        API Key: $key
-                        模型: 点击「拉取模型」自动发现（或填 $modelId）
-                    """.trimIndent(),
-                    note = "点击上方「直达 dsh-go 模型渠道设置」即可直接打开填表页，无需修改任何文件。",
-                ),
-                AgentConfigSnippet(
-                    title = "方式二：cordis.patch.yml (dsh-magpie-connect)",
-                    content = """
-                        - id: dsh-magpie-connect
-                          name: 'dsh-magpie-connect'
-                          config:
-                            providerId: dsh-magpie-connect
-                            displayName: Magpie
-                            baseUrl: $base/v1
-                            apiKey: $key
-                            refreshSeconds: 30
-                            maxRetries: 2
-                            timeoutMs: 1800000
-                            firstEventTimeoutMs: 300000
-                            idleTimeoutMs: 180000
-                            searchMode: 'mcp'
-                    """.trimIndent(),
-                    note = "如安装了 dsh-magpie-connect 插件，粘贴至 cordis.patch.yml 即可每 30 秒自动同步最新模型列表。",
-                ),
-            )
-
-            "rikkahub" -> listOf(
-                AgentConfigSnippet(
-                    title = "RikkaHub 原生分享串 (ai-provider:v1)",
-                    content = buildRikkaHubSharePayload(gatewayUrl, apiKey, protocol),
-                    note = "与 RikkaHub ShareSheet.kt 编码 100% 一致。推荐点右上角二维码 →「保存到相册」→ 在 RikkaHub「设置 → 服务商 → 导入 → 从相册选择」免手填导入。",
-                ),
-                AgentConfigSnippet(
-                    title = "MCP Router (Streamable HTTP)",
-                    content = mcpHub,
-                    note = "在 RikkaHub「设置 → MCP」中添加 HTTP 服务，直接调用 Magpie 工具与记忆库。",
-                ),
-            )
-
-            "cherrystudio" -> listOf(
-                AgentConfigSnippet(
-                    title = "Cherry Studio 自定义服务商配置",
-                    content = """
-                        名称: Magpie
-                        类型: ${when (protocol) { AgentProtocol.ANTHROPIC -> "Anthropic"; AgentProtocol.GEMINI -> "Gemini"; AgentProtocol.OPENAI_RESPONSES -> "OpenAI Responses"; else -> "OpenAI" }}
-                        API 地址: ${when (protocol) { AgentProtocol.GEMINI -> "$base/v1beta"; AgentProtocol.OPENAI_RESPONSES -> "$base/v1"; else -> base }}
-                        API 密钥: $key
-                        模型 ID: $modelId
-                    """.trimIndent(),
-                    note = "在 Cherry Studio「设置 → 模型服务 → 自定义服务商」填写后，点「管理」自动获取模型列表（若预览出现 /v1/v1 请在地址末尾加 # 或去掉 /v1）。",
-                ),
-                AgentConfigSnippet(
-                    title = "MCP Router (Streamable HTTP)",
-                    content = mcpHub,
-                    note = "供 Cherry Studio Mobile 共享 Magpie 工具与技能。",
-                ),
-            )
-
-            "kelivo" -> listOf(
-                AgentConfigSnippet(
-                    title = "Kelivo 自定义服务商参数",
-                    content = """
-                        名称: Magpie
-                        协议: ${protocol.label}
-                        Base URL: ${when (protocol) { AgentProtocol.GEMINI -> "$base/v1beta"; AgentProtocol.OLLAMA -> base; else -> "$base/v1" }}
-                        API Key: $key
-                        模型 ID: $modelId
-                    """.trimIndent(),
-                    note = "Kelivo 保存后可直接点「获取模型」从 $base/v1/models 拉取全部可用模型；单模型支持切换 OpenAI / Responses / Anthropic / Gemini 协议。",
-                ),
-                AgentConfigSnippet(
-                    title = "MCP Server URL",
-                    content = mcpHub,
-                ),
-            )
-
-            "chatbox" -> listOf(
-                AgentConfigSnippet(
-                    title = "Chatbox 导入配置 JSON（支持剪贴板导入）",
-                    content = buildChatboxImportJson(gatewayUrl, apiKey, model, protocol),
-                    note = "点击上方「一键导入配置到 Chatbox」，或复制此 JSON 在 Chatbox「设置 → 模型提供方 → 导入」粘贴即可。",
-                ),
-            )
-
-            "botdrop" -> listOf(
-                AgentConfigSnippet(
-                    title = "OpenClaw CLI 一键写入 (~/.openclaw/openclaw.json)",
-                    content = """
-                        openclaw onboard --non-interactive --accept-risk \
-                          --auth-choice custom-api-key \
-                          --custom-base-url "${if (protocol == AgentProtocol.ANTHROPIC) base else "$base/v1"}" \
-                          --custom-model-id "$modelId" \
-                          --custom-api-key "$key" \
-                          --custom-provider-id "magpie" \
-                          --custom-compatibility ${if (protocol == AgentProtocol.ANTHROPIC) "anthropic" else "openai"}
-                    """.trimIndent(),
-                    note = "可在 BotDrop / Termux 终端中直接执行，自动写入 ~/.openclaw/openclaw.json。",
-                    isCommand = true,
-                ),
-                AgentConfigSnippet(
-                    title = "~/.openclaw/openclaw.json (BotDropConfig 标准格式)",
-                    content = """
-                        {
-                          "agents": {
-                            "defaults": {
-                              "model": { "primary": "magpie/$modelId" }
-                            }
-                          },
-                          "models": {
-                            "mode": "merge",
-                            "providers": {
-                              "magpie": {
-                                "baseUrl": "${if (protocol == AgentProtocol.ANTHROPIC) base else "$base/v1"}",
-                                "api": "${if (protocol == AgentProtocol.ANTHROPIC) "anthropic-messages" else "openai-completions"}",
-                                "apiKey": "$key",
-                                "models": [
-                                  { "id": "$modelId", "name": "$modelId" }
-                                ]
-                              }
-                            }
-                          }
-                        }
-                    """.trimIndent(),
-                    note = "严格对齐 BotDropConfig.java 的 ~/.openclaw/openclaw.json 结构（models.mode = \"merge\"）。",
-                ),
-            )
-
-            "termux" -> buildTermuxSnippets(base, key, modelId, termuxSub)
-
-            else -> listOf(
-                AgentConfigSnippet(
-                    title = "全协议环境变量（OpenAI / Anthropic / Gemini / Ollama）",
-                    content = """
-                        OPENAI_BASE_URL=$base/v1
-                        OPENAI_API_KEY=$key
-                        ANTHROPIC_BASE_URL=$base
-                        ANTHROPIC_API_KEY=$key
-                        GOOGLE_GEMINI_BASE_URL=$base
-                        GEMINI_API_KEY=$key
-                        OLLAMA_HOST=$base
-                        MODEL=$modelId
-                    """.trimIndent(),
-                    note = "适用于 Open-AutoGLM、ChatterUI、Orca、T3 Code 等任何支持自定义网关的客户端。",
-                ),
-                AgentConfigSnippet(
-                    title = "终端快速连通验证 (curl)",
-                    content = """
-                        curl -s "$base/v1/models" -H "Authorization: Bearer $key"
-                    """.trimIndent(),
-                    isCommand = true,
-                ),
-            )
-        }
-    }
-
-    private fun buildTermuxSnippets(
-        base: String,
-        key: String,
-        modelId: String,
-        sub: TermuxSubAgent,
-    ): List<AgentConfigSnippet> {
-        val envCmd = when (sub) {
-            TermuxSubAgent.CLAUDE -> """
-                export ANTHROPIC_BASE_URL="$base"
-                export ANTHROPIC_API_KEY="$key"
-                export ANTHROPIC_MODEL="$modelId"
-            """.trimIndent()
-
-            TermuxSubAgent.CODEX -> """
-                mkdir -p ~/.codex
-                cat > ~/.codex/.env <<'EOF'
-                OPENAI_BASE_URL=$base/v1
-                OPENAI_API_KEY=$key
-                EOF
-            """.trimIndent()
-
-            TermuxSubAgent.OPENCODE -> """
-                export OPENAI_BASE_URL="$base/v1"
-                export OPENAI_API_KEY="$key"
-                export ANTHROPIC_BASE_URL="$base"
-                export ANTHROPIC_API_KEY="$key"
-            """.trimIndent()
-
-            TermuxSubAgent.DSH -> """
-                export MAGPIE_GATEWAY_KEY="$key"
-                export OPENAI_BASE_URL="$base/v1"
-                export OPENAI_API_KEY="$key"
-            """.trimIndent()
-
-            TermuxSubAgent.GEMINI -> """
-                export GOOGLE_GEMINI_BASE_URL="$base"
-                export GEMINI_API_KEY="$key"
-            """.trimIndent()
-
-            TermuxSubAgent.PI -> """
-                export OPENAI_BASE_URL="$base/v1"
-                export OPENAI_API_KEY="$key"
-            """.trimIndent()
-
-            TermuxSubAgent.DROIDCLAW -> """
-                export OPENAI_BASE_URL="$base/v1"
-                export OPENAI_API_KEY="$key"
-                export MODEL="$modelId"
-            """.trimIndent()
-        }
-        val skillsCmd = "curl -fsSL -H \"Authorization: Bearer $key\" \"$base/v1/magpie/skills/pull.sh\" | sh"
-        return listOf(
-            AgentConfigSnippet(
-                title = "${sub.label} 环境变量 / 配置命令",
-                content = envCmd,
-                note = "也可点击「网关生成」调用 Magpie 原生 /v1/magpie/agent-config 生成完整配置文件。",
-                isCommand = true,
-            ),
-            AgentConfigSnippet(
-                title = "同步 Magpie 技能库到 Termux",
-                content = skillsCmd,
-                isCommand = true,
-            ),
-        )
+        return """
+            OPENAI_BASE_URL=$base/v1
+            OPENAI_API_KEY=$key
+            ANTHROPIC_BASE_URL=$base
+            ANTHROPIC_API_KEY=$key
+            GOOGLE_GEMINI_BASE_URL=$base
+            GEMINI_API_KEY=$key
+            OLLAMA_HOST=$base
+            MODEL=$modelId
+        """.trimIndent()
     }
 
     /**
@@ -667,63 +440,6 @@ object MobileAgentConfigBuilder {
         AgentProtocol.GEMINI,
     ).joinToString("\n") { proto ->
         buildRikkaHubSharePayload(gatewayUrl, apiKey, proto, model)
-    }
-
-    /**
-     * Idempotently inserts or updates the `dsh-magpie-connect` entry inside `cordis.patch.yml`
-     * without clobbering any other user plugin blocks.
-     */
-    fun mergeCordisPatchYaml(
-        existingYaml: String,
-        gatewayUrl: String,
-        apiKey: String,
-    ): String {
-        val base = gatewayUrl.trimEnd('/')
-        val key = apiKey.ifBlank { "magpie" }
-        val block = """
-            - id: dsh-magpie-connect
-              name: 'dsh-magpie-connect'
-              config:
-                providerId: dsh-magpie-connect
-                displayName: Magpie
-                baseUrl: $base/v1
-                apiKey: $key
-                refreshSeconds: 30
-                maxRetries: 2
-                timeoutMs: 1800000
-                firstEventTimeoutMs: 300000
-                idleTimeoutMs: 180000
-                searchMode: 'mcp'
-        """.trimIndent()
-        val trimmed = existingYaml.trim()
-        if (trimmed.isEmpty()) return "$block\n"
-
-        val lines = existingYaml.replace("\r\n", "\n").split('\n')
-        val out = mutableListOf<String>()
-        var i = 0
-        var replaced = false
-        while (i < lines.size) {
-            val line = lines[i]
-            if (line.trimStart().startsWith("- id:") && line.contains("dsh-magpie-connect")) {
-                out.addAll(block.split('\n'))
-                replaced = true
-                i++
-                // Skip indented continuation lines belonging to this list item
-                while (i < lines.size) {
-                    val next = lines[i]
-                    if (next.trimStart().startsWith("- ") && !next.startsWith("  ")) break
-                    i++
-                }
-            } else {
-                out.add(line)
-                i++
-            }
-        }
-        if (!replaced) {
-            if (out.isNotEmpty() && out.last().isNotBlank()) out.add("")
-            out.addAll(block.split('\n'))
-        }
-        return out.joinToString("\n").trimEnd() + "\n"
     }
 
     private val prettyJson = Json { prettyPrint = true; ignoreUnknownKeys = true }

@@ -44,23 +44,19 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,11 +86,16 @@ import com.magpie.mobile.data.ProviderModelItem
 import com.magpie.mobile.data.SubscriptionQuotaItem
 import com.magpie.mobile.ui.auth.SignInTarget
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieConfirmDialog
+import com.magpie.mobile.ui.components.MagpieInputDialog
 import com.magpie.mobile.ui.components.MagpieMenuAction
 import com.magpie.mobile.ui.components.MagpiePopupMenu
 import com.magpie.mobile.ui.components.MagpieLogoTile
+import com.magpie.mobile.ui.components.MagpieSwitchRow
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.PillSearchField
 import com.magpie.mobile.ui.components.ScreenHeader
@@ -310,6 +311,25 @@ fun ProviderModelsScreen(
         app.catalogSync.applyProvidersSnapshot(resp)
         provider = resp.providers.firstOrNull { it.id == providerId }
         pluginSub = resp.plugins.firstOrNull { it.pid == providerId || it.id == providerId }
+    }
+
+    fun runMutation(
+        okMsg: String? = null,
+        errPrefix: String = "保存失败",
+        afterSuccess: (suspend () -> Unit)? = null,
+        block: suspend () -> com.magpie.mobile.data.ProvidersResponse,
+    ) {
+        scope.launch {
+            busy = true
+            safeSuspendCatching { app.catalogSync.runProviderMutation { block() } }
+                .onSuccess { resp ->
+                    applyResponse(resp)
+                    afterSuccess?.invoke()
+                    if (!okMsg.isNullOrBlank()) Toast.makeText(context, okMsg, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { Toast.makeText(context, "$errPrefix：${it.message}", Toast.LENGTH_SHORT).show() }
+            busy = false
+        }
     }
 
     LaunchedEffect(gatewayReady, providerId) {
@@ -551,17 +571,7 @@ fun ProviderModelsScreen(
                 }
                 Switch(
                     checked = !p.off,
-                    onCheckedChange = { nextOn ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.toggleProvider(p.id, nextOn) }
-                            }
-                                .onSuccess(::applyResponse)
-                                .onFailure { Toast.makeText(context, "切换失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
-                        }
-                    },
+                    onCheckedChange = { nextOn -> runMutation(errPrefix = "切换失败") { app.api.toggleProvider(p.id, nextOn) } },
                     enabled = gatewayReady && !busy,
                     colors = magpieSwitchColors(),
                 )
@@ -646,7 +656,7 @@ fun ProviderModelsScreen(
                     onRefreshAccount = { user ->
                         scope.launch {
                             busy = true
-                            safeSuspendCatching { app.api.refreshAccountQuota(p.id, user) }
+                            safeSuspendCatching { app.api.refreshQuota(p.id, user) }
                                 .onSuccess { all ->
                                     if (all.isNotEmpty()) {
                                         cache.quotas = all
@@ -660,82 +670,34 @@ fun ProviderModelsScreen(
                         }
                     },
                     onLoginAction = { action, agent, user, first ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.loginAction(action, agent, user, first = first) }
-                            }
-                                .onSuccess { resp ->
-                                    applyResponse(resp)
-                                    fetchAccountQuotas(forceAllQuotas = true)
-                                    val msg = when (action) {
-                                        "switch" -> "已切换首选账号"
-                                        "on" -> "已启用账号"
-                                        "off" -> "已暂停账号"
-                                        "forget" -> "已移除账号"
-                                        else -> "已更新"
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "操作失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        val msg = when (action) {
+                            "switch" -> "已切换首选账号"
+                            "on" -> "已启用账号"
+                            "off" -> "已暂停账号"
+                            "forget" -> "已移除账号"
+                            else -> "已更新"
+                        }
+                        runMutation(okMsg = msg, errPrefix = "操作失败", afterSuccess = { fetchAccountQuotas(forceAllQuotas = true) }) {
+                            app.api.loginAction(action, agent, user, first = first)
                         }
                     },
                     onRenameAccount = { account, alias ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.setAccountName(p.id, account, alias) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, "已更新备注名", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "改名失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(okMsg = "已更新备注名", errPrefix = "改名失败") {
+                            app.api.setAccountName(p.id, account, alias)
                         }
                     },
                     onSetConcurrency = { account, limit ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.setAccountConcurrency(p.id, account, limit) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, if (limit > 0) "已设为并发 $limit" else "已解除并发限制", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(okMsg = if (limit > 0) "已设为并发 $limit" else "已解除并发限制") {
+                            app.api.setAccountConcurrency(p.id, account, limit)
                         }
                     },
                     onSetAccountCap = { account, cap ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.setAccountCap(p.id, account, cap) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, if (cap > 0.0) "已设用量上限 ${cap.toInt()}%" else "已取消用量上限", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(okMsg = if (cap > 0.0) "已设用量上限 ${cap.toInt()}%" else "已取消用量上限") {
+                            app.api.setAccountCap(p.id, account, cap)
                         }
                     },
                     onSetRouting = { routing ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.setProviderRouting(p.id, routing) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, "已更新调度策略", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
-                        }
+                        runMutation(okMsg = "已更新调度策略") { app.api.setProviderRouting(p.id, routing) }
                     },
                     onCheckinAccount = { by, key, who ->
                         scope.launch {
@@ -775,36 +737,13 @@ fun ProviderModelsScreen(
                         }
                     },
                     onAddApiKeys = { name, rawKeys, bulk ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation {
-                                    app.api.keysAction(
-                                        action = if (bulk) "import" else "add",
-                                        providerId = p.id,
-                                        name = name,
-                                        key = rawKeys,
-                                    )
-                                }
-                            }.onSuccess {
-                                applyResponse(it)
-                                Toast.makeText(context, "已添加 API Key", Toast.LENGTH_SHORT).show()
-                            }.onFailure { Toast.makeText(context, "添加失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(okMsg = "已添加 API Key", errPrefix = "添加失败") {
+                            app.api.keysAction(if (bulk) "import" else "add", p.id, name = name, key = rawKeys)
                         }
                     },
                     onKeyAction = { action, ref, name ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.keysAction(action, p.id, ref = ref, name = name) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, "已更新密钥", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "操作失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(okMsg = "已更新密钥", errPrefix = "操作失败") {
+                            app.api.keysAction(action, p.id, ref = ref, name = name)
                         }
                     },
                 )
@@ -819,67 +758,26 @@ fun ProviderModelsScreen(
                     onQueryChange = { modelQuery = it },
                     onAddCustomModel = { showAddModelDialog = true },
                     onApplyExposurePreset = { preset ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation {
-                                    when (preset) {
-                                        ExposurePreset.ALL -> app.api.saveProviderConfig(
-                                            base = p,
-                                            models = emptyList(),
-                                            noModels = false,
-                                            bestInFamily = false,
-                                            freeOnly = false,
-                                        )
-                                        ExposurePreset.FREE_ONLY -> app.api.saveProviderConfig(
-                                            base = p,
-                                            models = emptyList(),
-                                            noModels = false,
-                                            bestInFamily = false,
-                                            freeOnly = true,
-                                        )
-                                        ExposurePreset.BEST_IN_FAMILY -> app.api.saveProviderConfig(
-                                            base = p,
-                                            models = emptyList(),
-                                            noModels = false,
-                                            bestInFamily = true,
-                                            freeOnly = false,
-                                        )
-                                        ExposurePreset.NONE -> app.api.saveProviderConfig(
-                                            base = p,
-                                            models = emptyList(),
-                                            noModels = true,
-                                            bestInFamily = false,
-                                            freeOnly = false,
-                                        )
-                                    }
-                                }
-                            }.onSuccess {
-                                applyResponse(it)
-                                Toast.makeText(context, "已切换为「${preset.label}」", Toast.LENGTH_SHORT).show()
-                            }.onFailure {
-                                Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
-                            }
-                            busy = false
+                        runMutation(okMsg = "已切换为「${preset.label}」") {
+                            app.api.saveProviderConfig(
+                                base = p,
+                                models = emptyList(),
+                                noModels = preset == ExposurePreset.NONE,
+                                bestInFamily = preset == ExposurePreset.BEST_IN_FAMILY,
+                                freeOnly = preset == ExposurePreset.FREE_ONLY,
+                            )
                         }
                     },
                     onToggleModel = { model, nextOn ->
-                        scope.launch {
-                            busy = true
-                            val update = ProviderModelEditMath.toggleSingleModel(p, model.id, nextOn)
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation {
-                                    app.api.saveProviderConfig(
-                                        base = p,
-                                        models = update.models,
-                                        noModels = update.noModels,
-                                        bestInFamily = update.bestInFamily,
-                                        freeOnly = update.freeOnly,
-                                    )
-                                }
-                            }.onSuccess(::applyResponse)
-                                .onFailure { Toast.makeText(context, "更新失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        val update = ProviderModelEditMath.toggleSingleModel(p, model.id, nextOn)
+                        runMutation(errPrefix = "更新失败") {
+                            app.api.saveProviderConfig(
+                                base = p,
+                                models = update.models,
+                                noModels = update.noModels,
+                                bestInFamily = update.bestInFamily,
+                                freeOnly = update.freeOnly,
+                            )
                         }
                     },
                     onOpenModelSettings = { editingModel = it },
@@ -892,30 +790,12 @@ fun ProviderModelsScreen(
                     pluginSub = pluginSub,
                     busy = busy,
                     onTogglePluginOption = { optKey, nextOn ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation {
-                                    app.api.setPluginProviderOption(pluginSub?.pid ?: p.id, optKey, nextOn)
-                                    app.api.getProviders()
-                                }
-                            }.onSuccess(::applyResponse)
-                                .onFailure { Toast.makeText(context, "切换插件选项失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
+                        runMutation(errPrefix = "切换插件选项失败") {
+                            app.api.setPluginProviderOption(pluginSub?.pid ?: p.id, optKey, nextOn)
+                            app.api.getProviders()
                         }
                     },
-                    onSaveAdvanced = { saveAction ->
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching { app.catalogSync.runProviderMutation { saveAction() } }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, "供应商配置已保存", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
-                        }
-                    },
+                    onSaveAdvanced = { saveAction -> runMutation(okMsg = "供应商配置已保存") { saveAction() } },
                     api = app.api,
                 )
             }
@@ -941,35 +821,35 @@ fun ProviderModelsScreen(
     }
 
     if (showAddModelDialog) {
-        AddCustomModelsDialog(
-            busy = busy,
-            onConfirm = { raw ->
-                val (merged, added) = ProviderModelEditMath.addCustomModels(p, raw)
+        var customInput by remember { mutableStateOf("") }
+        MagpieInputDialog(
+            title = "手动添加模型 ID",
+            subtitle = "适用于中转站未列出模型、自定义部署/接入点 ID 或订阅隐藏模型；多个 ID 可用逗号或换行分隔。",
+            value = customInput,
+            onValueChange = { customInput = it },
+            label = "例如：claude-sonnet-4-6, gpt-5.3-codex",
+            confirmLabel = "添加并暴露",
+            singleLine = false,
+            confirmEnabled = !busy,
+            onConfirm = {
+                val (merged, added) = ProviderModelEditMath.addCustomModels(p, customInput)
                 if (added.isEmpty()) {
                     Toast.makeText(context, "请输入至少一个模型 ID", Toast.LENGTH_SHORT).show()
-                    return@AddCustomModelsDialog
-                }
-                scope.launch {
-                    busy = true
-                    safeSuspendCatching {
-                        app.catalogSync.runProviderMutation {
-                            app.api.saveProviderConfig(
-                                base = p,
-                                models = merged,
-                                byHand = added,
-                                noModels = false,
-                                bestInFamily = false,
-                                freeOnly = false,
-                            )
-                        }
-                    }.onSuccess {
-                        applyResponse(it)
-                        showAddModelDialog = false
-                        Toast.makeText(context, "已添加 ${added.size} 个自定义模型", Toast.LENGTH_SHORT).show()
-                    }.onFailure {
-                        Toast.makeText(context, "添加失败：${it.message}", Toast.LENGTH_SHORT).show()
+                } else {
+                    runMutation(
+                        okMsg = "已添加 ${added.size} 个自定义模型",
+                        errPrefix = "添加失败",
+                        afterSuccess = { showAddModelDialog = false },
+                    ) {
+                        app.api.saveProviderConfig(
+                            base = p,
+                            models = merged,
+                            byHand = added,
+                            noModels = false,
+                            bestInFamily = false,
+                            freeOnly = false,
+                        )
                     }
-                    busy = false
                 }
             },
             onDismiss = { showAddModelDialog = false },
@@ -982,39 +862,22 @@ fun ProviderModelsScreen(
             provider = p,
             model = liveModel,
             busy = busy,
-            onTestModel = {
-                app.api.testProviderModel(p.id, liveModel.id)
-            },
+            onTestModel = { app.api.testProviderModel(p.id, liveModel.id) },
             onSave = { prefJson, nextContext, nextOutput, nextCompact ->
-                scope.launch {
-                    busy = true
-                    val nextContexts = p.contexts.toMutableMap().apply {
-                        if (nextContext > 0) put(liveModel.id, nextContext) else remove(liveModel.id)
-                    }
-                    val nextOutputs = p.outputs.toMutableMap().apply {
-                        if (nextOutput > 0) put(liveModel.id, nextOutput) else remove(liveModel.id)
-                    }
-                    val nextCompacts = p.compacts.toMutableMap().apply {
-                        if (nextCompact > 0) put(liveModel.id, nextCompact) else remove(liveModel.id)
-                    }
-                    safeSuspendCatching {
-                        app.catalogSync.runProviderMutation {
-                            app.api.saveProviderConfig(
-                                base = p,
-                                contexts = nextContexts,
-                                outputs = nextOutputs,
-                                compacts = nextCompacts,
-                                modelPrefs = mapOf(liveModel.id to prefJson),
-                            )
-                        }
-                    }.onSuccess {
-                        applyResponse(it)
-                        editingModel = null
-                        Toast.makeText(context, "已保存 ${liveModel.id} 设置", Toast.LENGTH_SHORT).show()
-                    }.onFailure {
-                        Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
-                    }
-                    busy = false
+                val nextContexts = p.contexts.toMutableMap().apply { if (nextContext > 0) put(liveModel.id, nextContext) else remove(liveModel.id) }
+                val nextOutputs = p.outputs.toMutableMap().apply { if (nextOutput > 0) put(liveModel.id, nextOutput) else remove(liveModel.id) }
+                val nextCompacts = p.compacts.toMutableMap().apply { if (nextCompact > 0) put(liveModel.id, nextCompact) else remove(liveModel.id) }
+                runMutation(
+                    okMsg = "已保存 ${liveModel.id} 设置",
+                    afterSuccess = { editingModel = null },
+                ) {
+                    app.api.saveProviderConfig(
+                        base = p,
+                        contexts = nextContexts,
+                        outputs = nextOutputs,
+                        compacts = nextCompacts,
+                        modelPrefs = mapOf(liveModel.id to prefJson),
+                    )
                 }
             },
             onDismiss = { editingModel = null },
@@ -1022,44 +885,18 @@ fun ProviderModelsScreen(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            containerColor = c.sheet,
-            title = { Text("移除「${p.label}」？", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "移除后该供应商及其模型将不再通过本机网关提供服务；路由组内相关成员会自动迁移或跳过。",
-                    color = c.muted,
-                    fontSize = 13.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        scope.launch {
-                            busy = true
-                            safeSuspendCatching {
-                                app.catalogSync.runProviderMutation { app.api.deleteProvider(p.id) }
-                            }
-                                .onSuccess {
-                                    applyResponse(it)
-                                    Toast.makeText(context, "已移除 ${p.label}", Toast.LENGTH_SHORT).show()
-                                    onDeleted()
-                                }
-                                .onFailure { Toast.makeText(context, "移除失败：${it.message}", Toast.LENGTH_SHORT).show() }
-                            busy = false
-                        }
-                    },
-                ) {
-                    Text("移除", color = c.red, fontWeight = FontWeight.SemiBold)
+        MagpieConfirmDialog(
+            title = "移除「${p.label}」？",
+            message = "移除后该供应商及其模型将不再通过本机网关提供服务；路由组内相关成员会自动迁移或跳过。",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                showDeleteConfirm = false
+                runMutation(okMsg = "已移除 ${p.label}", errPrefix = "移除失败", afterSuccess = { onDeleted() }) {
+                    app.api.deleteProvider(p.id)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("取消", color = c.muted)
-                }
-            },
+            onDismiss = { showDeleteConfirm = false },
         )
     }
 }
@@ -1279,7 +1116,7 @@ private fun ModelConfigRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SingleModelSettingsSheet(
     provider: ProviderItem,
@@ -1338,13 +1175,7 @@ private fun SingleModelSettingsSheet(
         headersText.isNotBlank()
     var advancedExpanded by remember(model.id) { mutableStateOf(hasAdvancedValue) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.bg,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss, containerColor = c.bg, cornerRadius = 26.dp) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1655,56 +1486,16 @@ private fun SingleModelSettingsSheet(
                         Text("美元 / 1M Tokens", color = c.muted, fontSize = 11.sp)
                     }
                     MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
-                    ) {
-                        CompactPriceCell(
-                            label = "输入",
-                            value = inputPrice,
-                            onValueChange = { inputPrice = it },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(vertical = 8.dp)
-                                .width(0.6.dp)
-                                .background(c.line),
-                        )
-                        CompactPriceCell(
-                            label = "输出",
-                            value = outputPrice,
-                            onValueChange = { outputPrice = it },
-                            modifier = Modifier.weight(1f),
-                        )
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        CompactInlineField("输入", inputPrice, { inputPrice = it }, "默认", mono = true, keyboardType = KeyboardType.Decimal, labelWidth = 42.dp, horizontalPadding = 14.dp, verticalPadding = 10.dp, modifier = Modifier.weight(1f))
+                        Box(Modifier.fillMaxHeight().padding(vertical = 8.dp).width(0.6.dp).background(c.line))
+                        CompactInlineField("输出", outputPrice, { outputPrice = it }, "默认", mono = true, keyboardType = KeyboardType.Decimal, labelWidth = 42.dp, horizontalPadding = 14.dp, verticalPadding = 10.dp, modifier = Modifier.weight(1f))
                     }
                     MagpieCardDivider(indentStart = 16.dp, indentEnd = 16.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
-                    ) {
-                        CompactPriceCell(
-                            label = "缓存读",
-                            value = cacheReadPrice,
-                            onValueChange = { cacheReadPrice = it },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(vertical = 8.dp)
-                                .width(0.6.dp)
-                                .background(c.line),
-                        )
-                        CompactPriceCell(
-                            label = "缓存写",
-                            value = cacheWritePrice,
-                            onValueChange = { cacheWritePrice = it },
-                            modifier = Modifier.weight(1f),
-                        )
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        CompactInlineField("缓存读", cacheReadPrice, { cacheReadPrice = it }, "默认", mono = true, keyboardType = KeyboardType.Decimal, labelWidth = 42.dp, horizontalPadding = 14.dp, verticalPadding = 10.dp, modifier = Modifier.weight(1f))
+                        Box(Modifier.fillMaxHeight().padding(vertical = 8.dp).width(0.6.dp).background(c.line))
+                        CompactInlineField("缓存写", cacheWritePrice, { cacheWritePrice = it }, "默认", mono = true, keyboardType = KeyboardType.Decimal, labelWidth = 42.dp, horizontalPadding = 14.dp, verticalPadding = 10.dp, modifier = Modifier.weight(1f))
                     }
                 }
 
@@ -1876,21 +1667,22 @@ private fun CompactInlineField(
     placeholder: String,
     mono: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
+    labelWidth: androidx.compose.ui.unit.Dp = 66.dp,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     verticalPadding: androidx.compose.ui.unit.Dp = 11.dp,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     val c = MagpieTheme.colors
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = verticalPadding),
+        modifier = modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             color = c.fg,
-            fontSize = 13.sp,
+            fontSize = if (labelWidth < 50.dp) 12.sp else 13.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(66.dp),
+            modifier = Modifier.width(labelWidth),
         )
         Spacer(Modifier.width(8.dp))
         Box(
@@ -1970,57 +1762,6 @@ private fun CompactMultilineField(
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     fontFamily = if (mono) MagpieMono else null,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactPriceCell(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = MagpieTheme.colors
-    Row(
-        modifier = modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = c.fg2,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(42.dp),
-        )
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    text = "默认",
-                    color = c.faint,
-                    fontSize = 12.sp,
-                    fontFamily = MagpieMono,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                cursorBrush = SolidColor(c.accent),
-                textStyle = TextStyle(
-                    color = c.fg,
-                    fontSize = 12.5.sp,
-                    fontFamily = MagpieMono,
-                    textAlign = TextAlign.End,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -2143,174 +1884,50 @@ private fun ProviderAdvancedTabBody(
             MagpieCard(cornerRadius = 18.dp) {
                 pluginOpts.forEachIndexed { idx, opt ->
                     if (idx > 0) MagpieCardDivider(indentStart = 14.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(opt.labelZh(), color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            val desc = opt.descriptionZh()
-                            if (desc.isNotBlank()) {
-                                Text(desc, color = c.muted, fontSize = 11.5.sp)
-                            }
-                        }
-                        Switch(
-                            checked = opt.on,
-                            onCheckedChange = { onTogglePluginOption(opt.key, it) },
-                            enabled = !busy,
-                            colors = magpieSwitchColors(),
-                        )
-                    }
+                    MagpieSwitchRow(
+                        title = opt.labelZh(),
+                        subtitle = opt.descriptionZh().takeIf { it.isNotBlank() },
+                        checked = opt.on,
+                        enabled = !busy,
+                        horizontalPadding = 14.dp,
+                        verticalPadding = 11.dp,
+                        onCheckedChange = { onTogglePluginOption(opt.key, it) },
+                    )
                 }
             }
         }
 
         SectionHeaderText(if (provider.isSubscription) "名称与全局默认" else "中转站 / 接口端点与密钥")
         MagpieCard(cornerRadius = 18.dp) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = displayName,
-                    onValueChange = { displayName = it },
-                    label = { Text("显示名称", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdvField(displayName, { displayName = it }, "显示名称")
                 if (!provider.isSubscription) {
-                    OutlinedTextField(
-                        value = newApiKey,
-                        onValueChange = { newApiKey = it },
-                        label = {
-                            val masked = provider.key.masked.ifBlank { "未设置" }
-                            Text("更新 API Key（留空保持当前 $masked）", fontSize = 12.sp)
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = chatUrl,
-                        onValueChange = { chatUrl = it },
-                        label = { Text("OpenAI Chat URL（如 https://relay/v1）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = responsesUrl,
-                        onValueChange = { responsesUrl = it },
-                        label = { Text("OpenAI Responses URL（可选）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = anthropicUrl,
-                        onValueChange = { anthropicUrl = it },
-                        label = { Text("Anthropic Base URL（可选，不含 /v1）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = geminiUrl,
-                        onValueChange = { geminiUrl = it },
-                        label = { Text("Gemini Base URL（可选，如 .../v1beta）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = modelsUrl,
-                        onValueChange = { modelsUrl = it },
-                        label = { Text("自定义模型列表 URL（可选）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = balanceUrl,
-                        onValueChange = { balanceUrl = it },
-                        label = { Text("余额查询 URL（可选）", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    val masked = provider.key.masked.ifBlank { "未设置" }
+                    AdvField(newApiKey, { newApiKey = it }, "更新 API Key（留空保持当前 $masked）")
+                    AdvField(chatUrl, { chatUrl = it }, "OpenAI Chat URL（如 https://relay/v1）")
+                    AdvField(responsesUrl, { responsesUrl = it }, "OpenAI Responses URL（可选）")
+                    AdvField(anthropicUrl, { anthropicUrl = it }, "Anthropic Base URL（可选，不含 /v1）")
+                    AdvField(geminiUrl, { geminiUrl = it }, "Gemini Base URL（可选，如 .../v1beta）")
+                    AdvField(modelsUrl, { modelsUrl = it }, "自定义模型列表 URL（可选）")
+                    AdvField(balanceUrl, { balanceUrl = it }, "余额查询 URL（可选）")
                 }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = globalContext,
-                        onValueChange = { globalContext = it.filter(Char::isDigit) },
-                        label = { Text("全局默认上下文", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = globalOutput,
-                        onValueChange = { globalOutput = it.filter(Char::isDigit) },
-                        label = { Text("全局默认输出上限", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
+                    AdvField(globalContext, { globalContext = it.filter(Char::isDigit) }, "全局默认上下文", Modifier.weight(1f), KeyboardType.Number)
+                    AdvField(globalOutput, { globalOutput = it.filter(Char::isDigit) }, "全局默认输出上限", Modifier.weight(1f), KeyboardType.Number)
                 }
             }
         }
 
         SectionHeaderText("中转站计费、并发与流式控制")
         MagpieCard(cornerRadius = 18.dp) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = priceRate,
-                        onValueChange = { priceRate = it },
-                        label = { Text("价格倍率 (如 0.5)", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = maxConcurrency,
-                        onValueChange = { maxConcurrency = it.filter(Char::isDigit) },
-                        label = { Text("并发上限", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
+                    AdvField(priceRate, { priceRate = it }, "价格倍率 (如 0.5)", Modifier.weight(1f), KeyboardType.Decimal)
+                    AdvField(maxConcurrency, { maxConcurrency = it.filter(Char::isDigit) }, "并发上限", Modifier.weight(1f), KeyboardType.Number)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = maxRpm,
-                        onValueChange = { maxRpm = it.filter(Char::isDigit) },
-                        label = { Text("每分钟 RPM 上限", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = firstToken,
-                        onValueChange = { firstToken = it.filter(Char::isDigit) },
-                        label = { Text("首字超时 (秒)", fontSize = 11.5.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    )
+                    AdvField(maxRpm, { maxRpm = it.filter(Char::isDigit) }, "每分钟 RPM 上限", Modifier.weight(1f), KeyboardType.Number)
+                    AdvField(firstToken, { firstToken = it.filter(Char::isDigit) }, "首字超时 (秒)", Modifier.weight(1f), KeyboardType.Number)
                 }
 
                 if (!provider.isSubscription) {
@@ -2324,44 +1941,42 @@ private fun ProviderAdvancedTabBody(
                     )
                 }
 
-                OutlinedTextField(
-                    value = proxy,
-                    onValueChange = { proxy = it },
-                    label = { Text("独立代理（留空跟随全局，direct 为直连，或 http/socks5 地址）", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                AdvField(proxy, { proxy = it }, "独立代理（留空跟随全局，direct 为直连，或 http/socks5 地址）")
             }
         }
 
         MagpieCard(cornerRadius = 18.dp) {
             if (!provider.isSubscription) {
-                SwitchRow("不拉取上游列表（仅用手动添加模型）", "适合中转站或火山方舟接入点 ID", listOff) { listOff = it }
+                MagpieSwitchRow("不拉取上游列表（仅用手动添加模型）", listOff, { listOff = it }, subtitle = "适合中转站或火山方舟接入点 ID", horizontalPadding = 14.dp, verticalPadding = 10.dp)
                 MagpieCardDivider(indentStart = 14.dp)
             }
-            SwitchRow("所有模型计为免费", "在「免费优先 / 最低价」路由策略中优先使用", countFree) { countFree = it }
+            MagpieSwitchRow("所有模型计为免费", countFree, { countFree = it }, subtitle = "在「免费优先 / 最低价」路由策略中优先使用", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             MagpieCardDivider(indentStart = 14.dp)
-            SwitchRow("回传思考内容 (replayReasoning)", "在 Chat 协议多轮工具调用中保留 reasoning_content", replayReasoning) { replayReasoning = it }
+            MagpieSwitchRow("回传思考内容 (replayReasoning)", replayReasoning, { replayReasoning = it }, subtitle = "在 Chat 协议多轮工具调用中保留 reasoning_content", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             if (!provider.isSubscription) {
                 MagpieCardDivider(indentStart = 14.dp)
-                SwitchRow("透传上游原始错误 (passErrors)", "不重试、不降级，将上游状态码与报错直接返回 Agent", passErrors) { passErrors = it }
+                MagpieSwitchRow("透传上游原始错误 (passErrors)", passErrors, { passErrors = it }, subtitle = "不重试、不降级，将上游状态码与报错直接返回 Agent", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             }
             MagpieCardDivider(indentStart = 14.dp)
-            SwitchRow("仅通过路由组暴露 (unlisted)", "不在 Agent 全局模型列表中单独列出", unlisted) { unlisted = it }
+            MagpieSwitchRow("仅通过路由组暴露 (unlisted)", unlisted, { unlisted = it }, subtitle = "不在 Agent 全局模型列表中单独列出", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             MagpieCardDivider(indentStart = 14.dp)
-            SwitchRow("跳过隐私脱敏 (unredacted)", "本地或可信中转站免脱敏直发", unredacted) { unredacted = it }
+            MagpieSwitchRow("跳过隐私脱敏 (unredacted)", unredacted, { unredacted = it }, subtitle = "本地或可信中转站免脱敏直发", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             if (provider.takesHTTP1 || !provider.isSubscription) {
                 MagpieCardDivider(indentStart = 14.dp)
-                SwitchRow("强制使用 HTTP/1.1", "解决部分反代/中转站 HTTP/2 断流问题", http1) { http1 = it }
+                MagpieSwitchRow("强制使用 HTTP/1.1", http1, { http1 = it }, subtitle = "解决部分反代/中转站 HTTP/2 断流问题", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             }
             if (provider.takesInsecureTLS || (!provider.isSubscription && provider.preset.isBlank())) {
                 MagpieCardDivider(indentStart = 14.dp)
-                SwitchRow("忽略 HTTPS 证书校验", "仅用于内网自签名证书中转站或本地部署", insecureTls) { insecureTls = it }
+                MagpieSwitchRow("忽略 HTTPS 证书校验", insecureTls, { insecureTls = it }, subtitle = "仅用于内网自签名证书中转站或本地部署", horizontalPadding = 14.dp, verticalPadding = 10.dp)
             }
         }
 
-        Button(
+        MagpieActionButton(
+            label = if (busy) "保存中…" else "保存供应商设置",
+            enabled = !busy,
+            height = 48.dp,
+            cornerRadius = 16.dp,
+            modifier = Modifier.fillMaxWidth(),
             onClick = {
                 onSaveAdvanced {
                     val nextContexts = provider.contexts.toMutableMap().apply {
@@ -2405,85 +2020,25 @@ private fun ProviderAdvancedTabBody(
                     )
                 }
             },
-            enabled = !busy,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-        ) {
-            Text(if (busy) "保存中…" else "保存供应商设置", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val c = MagpieTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = c.muted, fontSize = 11.5.sp, lineHeight = 15.sp)
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = magpieSwitchColors(),
         )
     }
 }
 
 @Composable
-private fun AddCustomModelsDialog(
-    busy: Boolean,
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit,
+private fun AdvField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
-    val c = MagpieTheme.colors
-    var input by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.sheet,
-        title = { Text("手动添加模型 ID", color = c.fg, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "适用于中转站未列出模型、自定义部署/接入点 ID 或订阅隐藏模型；多个 ID 可用逗号或换行分隔。",
-                    color = c.muted,
-                    fontSize = 12.5.sp,
-                )
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("例如：claude-sonnet-4-6, gpt-5.3-codex", fontSize = 12.5.sp) },
-                    minLines = 2,
-                    maxLines = 5,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(input) }, enabled = !busy) {
-                Text("添加并暴露", color = c.accent, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = c.muted)
-            }
-        },
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, fontSize = 11.5.sp) },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier,
     )
 }

@@ -7,7 +7,6 @@ import com.magpie.mobile.data.PromptInfo
 import com.magpie.mobile.data.RouteHistoryResponse
 import com.magpie.mobile.data.RouteItem
 import com.magpie.mobile.data.RouteTally
-import com.magpie.mobile.data.RouteTry
 import com.magpie.mobile.data.RouteWeighed
 import com.magpie.mobile.data.ServedProvider
 import com.magpie.mobile.data.TraceResponse
@@ -21,7 +20,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 private val TIME_HMS: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
 private val TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)

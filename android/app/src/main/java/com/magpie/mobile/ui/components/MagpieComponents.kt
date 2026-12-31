@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -61,6 +60,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
@@ -68,6 +68,10 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -75,7 +79,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -111,6 +117,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -982,13 +989,7 @@ fun ModelPickerSheet(
                 it.group.contains(query, ignoreCase = true)
         }
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1084,6 +1085,208 @@ fun magpieSwitchColors(): SwitchColors {
         uncheckedTrackColor = if (c.isDark) Color(0xFF3A3A46) else Color(0xFFD2D2DA),
         uncheckedBorderColor = Color.Transparent,
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MagpieBottomSheet(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MagpieTheme.colors.sheet,
+    cornerRadius: Dp = 28.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = MagpieTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = containerColor,
+        contentColor = c.fg,
+        shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
+        modifier = modifier,
+        content = content,
+    )
+}
+
+@Composable
+fun MagpieConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    cancelLabel: String = "取消",
+    destructive: Boolean = false,
+    confirmEnabled: Boolean = true,
+) {
+    val c = MagpieTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.sheet,
+        title = { Text(title, color = c.fg, fontWeight = FontWeight.SemiBold) },
+        text = { Text(message, color = c.muted, fontSize = 13.sp, lineHeight = 19.sp) },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+                Text(confirmLabel, color = if (destructive) c.red else c.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(cancelLabel, color = c.muted) }
+        },
+    )
+}
+
+@Composable
+fun MagpieInputDialog(
+    title: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    confirmLabel: String = "保存",
+    cancelLabel: String = "取消",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+    confirmEnabled: Boolean = true,
+) {
+    val c = MagpieTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.sheet,
+        title = { Text(title, color = c.fg, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = c.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                }
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    label = { Text(label, fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                    singleLine = singleLine,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+                Text(confirmLabel, color = c.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(cancelLabel, color = c.muted) }
+        },
+    )
+}
+
+@Composable
+fun MagpieSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    horizontalPadding: Dp = 16.dp,
+    verticalPadding: Dp = 12.dp,
+) {
+    val c = MagpieTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = magpieSwitchColors(),
+        )
+    }
+}
+
+@Composable
+fun MagpieErrorBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 16.dp,
+) {
+    val c = MagpieTheme.colors
+    MagpieCard(modifier = modifier, backgroundColor = c.redSoft, cornerRadius = cornerRadius) {
+        Text(
+            text = message,
+            color = c.red,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(14.dp),
+        )
+    }
+}
+
+@Composable
+fun MagpieActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    primary: Boolean = true,
+    destructive: Boolean = false,
+    height: Dp = 44.dp,
+    cornerRadius: Dp = 14.dp,
+) {
+    val c = MagpieTheme.colors
+    val (bg, fg) = when {
+        destructive -> c.red to Color.White
+        primary -> c.primaryBtn to c.onPrimaryBtn
+        else -> c.pill to c.fg
+    }
+    Button(
+        onClick = onClick,
+        enabled = enabled && !busy,
+        shape = RoundedCornerShape(cornerRadius),
+        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = fg),
+        modifier = modifier.height(height),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(strokeWidth = 2.dp, color = fg, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun MagpieIconStat(
+    icon: ImageVector,
+    text: String,
+    modifier: Modifier = Modifier,
+    tint: Color = MagpieTheme.colors.muted,
+    iconSize: Dp = 12.dp,
+    mono: Boolean = false,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.padding(top = 1.dp)) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+        Spacer(Modifier.width(2.5.dp))
+        Text(text, color = tint, fontSize = 11.sp, fontFamily = if (mono) MagpieMono else null)
+    }
 }
 
 fun formatTokens(n: Long): String = when {

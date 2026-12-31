@@ -70,8 +70,13 @@ import com.magpie.mobile.data.CallerKeyItem
 import com.magpie.mobile.data.ProviderItem
 import kotlinx.coroutines.CancellationException
 import com.magpie.mobile.data.SettingsSummary
+import com.magpie.mobile.ui.components.MagpieActionButton
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieConfirmDialog
+import com.magpie.mobile.ui.components.MagpieErrorBanner
+import com.magpie.mobile.ui.components.MagpieInputDialog
+import com.magpie.mobile.ui.components.MagpieSwitchRow
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.QrCodeDialog
 import com.magpie.mobile.ui.components.ScreenHeader
@@ -185,13 +190,7 @@ fun GatewayLanScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         ) {
-            errorMsg?.let { err ->
-                item {
-                    MagpieCard(backgroundColor = c.redSoft, cornerRadius = 16.dp) {
-                        Text(err, color = c.red, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
-                    }
-                }
-            }
+            errorMsg?.let { err -> item { MagpieErrorBanner(err) } }
 
             item {
                 MagpieCard(cornerRadius = 20.dp) {
@@ -254,32 +253,24 @@ fun GatewayLanScreen(
                         }
                         if (!status.isRemote) {
                             MagpieCardDivider()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("允许远程控制本机看板 (:${status.webPort})", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        text = "开启后电脑或其他手机可通过带密钥的链接管理本机 Magpie",
-                                        color = c.muted,
-                                        fontSize = 11.5.sp,
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Switch(
-                                    checked = lanWebAccess,
-                                    onCheckedChange = { on ->
-                                        lanWebAccess = on
-                                        app.prefs.lanWebAccess = on
-                                        MagpieForegroundService.restart(context)
-                                        Toast.makeText(
-                                            context,
-                                            if (on) "已允许局域网远程看板，正在重启核心…" else "已收回远程看板为仅本机访问，正在重启核心…",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                    enabled = gatewayReady && !busyLan,
-                                    colors = magpieSwitchColors(),
-                                )
-                            }
+                            MagpieSwitchRow(
+                                title = "允许远程控制本机看板 (:${status.webPort})",
+                                subtitle = "开启后电脑或其他手机可通过带密钥的链接管理本机 Magpie",
+                                checked = lanWebAccess,
+                                enabled = gatewayReady && !busyLan,
+                                horizontalPadding = 0.dp,
+                                verticalPadding = 0.dp,
+                                onCheckedChange = { on ->
+                                    lanWebAccess = on
+                                    app.prefs.lanWebAccess = on
+                                    MagpieForegroundService.restart(context)
+                                    Toast.makeText(
+                                        context,
+                                        if (on) "已允许局域网远程看板，正在重启核心…" else "已收回远程看板为仅本机访问，正在重启核心…",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
                         }
                         if (lanURLs.isNotEmpty()) {
                             MagpieCardDivider()
@@ -493,17 +484,16 @@ fun GatewayLanScreen(
                         if (selectedMode == RunMode.LOCAL) {
                             Text("在手机本地运行 Go 网关（${app.daemon.localGatewayUrl()}），离线可用；如需调用电脑或其他手机的模型，请使用上方「多端互通」。", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
                             if (runMode != RunMode.LOCAL) {
-                                Button(
+                                MagpieActionButton(
+                                    label = "切回本机模式",
+                                    modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         app.prefs.setRunMode(RunMode.LOCAL)
                                         app.api.resetRemoteSession()
                                         MagpieForegroundService.start(context)
                                         app.daemon.startIfNeeded()
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("切回本机模式") }
+                                )
                             }
                         } else {
                             Text("将本 App 变为远端电脑或另一台手机 Magpie 的完整控制看板（不启动本机网关）。", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
@@ -516,9 +506,12 @@ fun GatewayLanScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(
+                            MagpieActionButton(
+                                label = "连接远程实例",
+                                enabled = parsedRemote != null,
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    val pair = parsedRemote ?: return@Button
+                                    val pair = parsedRemote ?: return@MagpieActionButton
                                     app.prefs.remoteUrl = pair.first
                                     app.prefs.remoteKey = pair.second
                                     app.prefs.setRunMode(RunMode.REMOTE)
@@ -527,11 +520,7 @@ fun GatewayLanScreen(
                                     app.daemon.startIfNeeded()
                                     refreshTick++
                                 },
-                                enabled = parsedRemote != null,
-                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("连接远程实例") }
+                            )
                         }
                     }
                 }
@@ -540,36 +529,24 @@ fun GatewayLanScreen(
     }
 
     if (showAddKeyDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddKeyDialog = false },
-            containerColor = c.sheet,
-            title = { Text("新建调用方密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = newKeyName,
-                    onValueChange = { newKeyName = it },
-                    label = { Text("名称（如 rikkahub / laptop）") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        MagpieInputDialog(
+            title = "新建调用方密钥",
+            value = newKeyName,
+            onValueChange = { newKeyName = it },
+            label = "名称（如 rikkahub / laptop）",
+            confirmLabel = "创建",
+            onConfirm = {
+                val name = newKeyName.trim().ifBlank { "mobile-key" }
+                showAddKeyDialog = false
+                scope.launch {
+                    safeSuspendCatching {
+                        val resp = app.api.addCallerKey(name)
+                        callerKeys = resp.keys
+                        if (resp.secret.isNotBlank()) mintedSecret = resp.secret
+                    }.onFailure { errorMsg = it.message }
+                }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = newKeyName.trim().ifBlank { "mobile-key" }
-                        showAddKeyDialog = false
-                        scope.launch {
-                            safeSuspendCatching {
-                                val resp = app.api.addCallerKey(name)
-                                callerKeys = resp.keys
-                                if (resp.secret.isNotBlank()) mintedSecret = resp.secret
-                            }.onFailure { errorMsg = it.message }
-                        }
-                    },
-                ) { Text("创建", color = c.accent, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = { TextButton(onClick = { showAddKeyDialog = false }) { Text("取消", color = c.muted) } },
+            onDismiss = { showAddKeyDialog = false },
         )
     }
 
@@ -599,21 +576,19 @@ fun GatewayLanScreen(
     }
 
     confirmDeleteKey?.let { key ->
-        AlertDialog(
-            onDismissRequest = { confirmDeleteKey = null },
-            containerColor = c.sheet,
-            title = { Text("删除密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = { Text("确定删除「${key.name}」？", color = c.fg2) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeleteKey = null
-                    scope.launch {
-                        safeSuspendCatching { callerKeys = app.api.removeCallerKey(key.id).keys }
-                            .onFailure { errorMsg = it.message }
-                    }
-                }) { Text("删除", color = c.red, fontWeight = FontWeight.SemiBold) }
+        MagpieConfirmDialog(
+            title = "删除密钥",
+            message = "确定删除「${key.name}」？",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmDeleteKey = null
+                scope.launch {
+                    safeSuspendCatching { callerKeys = app.api.removeCallerKey(key.id).keys }
+                        .onFailure { errorMsg = it.message }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteKey = null }) { Text("取消", color = c.muted) } },
+            onDismiss = { confirmDeleteKey = null },
         )
     }
 
@@ -651,25 +626,23 @@ fun GatewayLanScreen(
     }
 
     confirmRemovePeer?.let { peer ->
-        AlertDialog(
-            onDismissRequest = { confirmRemovePeer = null },
-            containerColor = c.sheet,
-            title = { Text("断开远程 Magpie", color = c.fg, fontWeight = FontWeight.SemiBold) },
-            text = { Text("确定断开与「${peer.label}」的模型互通？", color = c.fg2) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemovePeer = null
-                    scope.launch {
-                        safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.deleteProvider(peer.id) } }
-                            .onSuccess { resp ->
-                                remotePeers = resp.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
-                                Toast.makeText(context, "已断开 ${peer.label}", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure { errorMsg = it.message }
-                    }
-                }) { Text("断开", color = c.red, fontWeight = FontWeight.SemiBold) }
+        MagpieConfirmDialog(
+            title = "断开远程 Magpie",
+            message = "确定断开与「${peer.label}」的模型互通？",
+            confirmLabel = "断开",
+            destructive = true,
+            onConfirm = {
+                confirmRemovePeer = null
+                scope.launch {
+                    safeSuspendCatching { app.catalogSync.runProviderMutation { app.api.deleteProvider(peer.id) } }
+                        .onSuccess { resp ->
+                            remotePeers = resp.providers.filter { it.preset == MagpiePeerLink.REMOTE_MAGPIE_PRESET }
+                            Toast.makeText(context, "已断开 ${peer.label}", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { errorMsg = it.message }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmRemovePeer = null }) { Text("取消", color = c.muted) } },
+            onDismiss = { confirmRemovePeer = null },
         )
     }
 }

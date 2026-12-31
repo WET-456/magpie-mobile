@@ -48,16 +48,13 @@ import androidx.compose.material.icons.outlined.Upgrade
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,8 +90,11 @@ import com.magpie.mobile.core.safeSuspendCatching
 import com.magpie.mobile.core.ThemeMode
 import com.magpie.mobile.data.DavSyncView
 import com.magpie.mobile.ui.components.GroupedListRow
+import com.magpie.mobile.ui.components.MagpieActionButton
+import com.magpie.mobile.ui.components.MagpieBottomSheet
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
+import com.magpie.mobile.ui.components.MagpieSwitchRow
 import com.magpie.mobile.ui.components.PillBadge
 import com.magpie.mobile.ui.components.ScreenHeader
 import com.magpie.mobile.ui.components.SectionHeaderText
@@ -669,10 +669,11 @@ fun SettingsScreen(
                         }
                     }
                     MagpieCardDivider(indentStart = 16.dp)
-                    ToggleRow(
+                    MagpieSwitchRow(
                         title = "保持 CPU + Wi-Fi 唤醒锁",
                         subtitle = "同时锁定 CPU 与低延迟 Wi-Fi，防止切后台或息屏断流",
                         checked = wakeLock,
+                        verticalPadding = 13.dp,
                         onCheckedChange = {
                             wakeLock = it
                             app.prefs.keepWakeLock = it
@@ -877,36 +878,6 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val c = MagpieTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = c.muted, fontSize = 12.sp)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = magpieSwitchColors(),
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun NativeDavSyncSheet(
     current: DavSyncView?,
     gatewayReady: Boolean,
@@ -922,13 +893,7 @@ private fun NativeDavSyncSheet(
     var endpoint by remember { mutableStateOf("") }
     var region by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -939,65 +904,20 @@ private fun NativeDavSyncSheet(
         ) {
             Text("配置云端同步源", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text("支持 WebDAV (https://...)、S3 (s3://bucket/prefix) 或 GitHub (github://owner/repo/prefix)。", color = c.muted, fontSize = 12.5.sp)
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("同步地址 URL") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = user,
-                onValueChange = { user = it },
-                label = { Text("用户名 / Access Key ID（可选）") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("密码 / Secret / GitHub Token") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = passphrase,
-                onValueChange = { passphrase = it },
-                label = { Text("端到端加密口令") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SyncTextField(url, { url = it }, "同步地址 URL")
+            SyncTextField(user, { user = it }, "用户名 / Access Key ID（可选）")
+            SyncTextField(password, { password = it }, "密码 / Secret / GitHub Token", secret = true)
+            SyncTextField(passphrase, { passphrase = it }, "端到端加密口令", secret = true)
             if (url.startsWith("s3://", ignoreCase = true)) {
-                OutlinedTextField(
-                    value = endpoint,
-                    onValueChange = { endpoint = it },
-                    label = { Text("S3 Endpoint（如 R2/MinIO，可选）") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = region,
-                    onValueChange = { region = it },
-                    label = { Text("S3 Region（可选，如 auto）") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SyncTextField(endpoint, { endpoint = it }, "S3 Endpoint（如 R2/MinIO，可选）")
+                SyncTextField(region, { region = it }, "S3 Region（可选，如 auto）")
             }
-            Button(
-                onClick = { onSave(url, user, password, passphrase, endpoint, region) },
+            MagpieActionButton(
+                label = "保存并同步",
                 enabled = gatewayReady && url.isNotBlank() && passphrase.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存并同步") }
+                onClick = { onSave(url, user, password, passphrase, endpoint, region) },
+            )
             if (current?.on == true) {
                 TextButton(onClick = onDisable, modifier = Modifier.fillMaxWidth()) {
                     Text("关闭云端同步", color = c.red)
@@ -1007,7 +927,24 @@ private fun NativeDavSyncSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SyncTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    secret: Boolean = false,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 @Composable
 private fun LogsModalSheet(
     logs: List<String>,
@@ -1016,13 +953,7 @@ private fun LogsModalSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.sheet,
-        contentColor = c.fg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
