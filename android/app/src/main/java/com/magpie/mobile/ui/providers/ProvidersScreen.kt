@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -81,6 +82,7 @@ import com.magpie.mobile.ui.hub.ConnectPeerMagpieDialog
 import com.magpie.mobile.ui.auth.UnifiedSignInSheet
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.ExpressiveLoadingIndicator
+import com.magpie.mobile.ui.components.GroupedListRow
 import com.magpie.mobile.ui.components.MagpieCard
 import com.magpie.mobile.ui.components.MagpieCardDivider
 import com.magpie.mobile.ui.components.MagpieLogoTile
@@ -235,7 +237,7 @@ fun ProvidersScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "供应商",
@@ -329,13 +331,28 @@ fun ProvidersScreen(
 
             if (filtered.isEmpty() && hasLoaded && !loading) {
                 item {
-                    MagpieCard(cornerRadius = 20.dp) {
+                    MagpieCard(cornerRadius = 22.dp) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 24.dp, vertical = 28.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(c.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Hub,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(25.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
                             Text(
                                 text = if (providers.isEmpty()) "尚未添加供应商" else "没有匹配的供应商",
                                 color = c.fg,
@@ -347,18 +364,19 @@ fun ProvidersScreen(
                                 text = "支持内置订阅、插件订阅与 80+ API Key 预设。",
                                 color = c.muted,
                                 fontSize = 13.sp,
+                                lineHeight = 19.sp,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(18.dp))
                             Button(
                                 onClick = { showAddSheet = true },
                                 shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("添加供应商", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                Text("添加供应商", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -422,40 +440,23 @@ fun ProvidersScreen(
                 }
             }
 
-            // Clean shortcut rows for Routing Groups & Reverse-Proxy Plugins
+            // Clean shortcut rows for Routing Groups & Community Plugins
             item {
                 MagpieCard(cornerRadius = 20.dp) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onNavigateToRouting)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.AltRoute, contentDescription = null, tint = c.fg2, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("路由与多账号容灾组", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                            Text("实时调度轨迹 · 已配置 $groupCount 个路由组", color = c.muted, fontSize = 12.sp)
-                        }
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
-                    }
-                    MagpieCardDivider(indentStart = 48.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onNavigateToPlugins)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.Extension, contentDescription = null, tint = c.fg2, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("社区插件", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                            Text("Kiro · Qoder · WorkBuddy · Cursor · Zed · Factory 等", color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
-                    }
+                    GroupedListRow(
+                        title = "路由与多账号容灾组",
+                        subtitle = "实时调度轨迹 · 已配置 $groupCount 个路由组",
+                        icon = Icons.AutoMirrored.Outlined.AltRoute,
+                        onClick = onNavigateToRouting,
+                    )
+                    MagpieCardDivider(indentStart = 62.dp)
+                    GroupedListRow(
+                        title = "社区插件",
+                        subtitle = "Kiro · Qoder · WorkBuddy · Cursor · Zed 等",
+                        icon = Icons.Outlined.Extension,
+                        iconTint = c.accent,
+                        onClick = onNavigateToPlugins,
+                    )
                 }
             }
         }
@@ -688,7 +689,7 @@ private fun AddProviderSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -971,7 +972,7 @@ private fun AddKeyDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.card,
+        containerColor = c.sheet,
         title = { Text(title, color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1044,7 +1045,7 @@ private fun AddKeyDialog(
                     onSave(body)
                 },
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
             ) {
                 Text("保存")
             }

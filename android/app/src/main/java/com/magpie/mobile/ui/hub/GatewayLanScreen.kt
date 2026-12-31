@@ -163,7 +163,7 @@ fun GatewayLanScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "网关与局域网",
@@ -542,7 +542,7 @@ fun GatewayLanScreen(
     if (showAddKeyDialog) {
         AlertDialog(
             onDismissRequest = { showAddKeyDialog = false },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("新建调用方密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
@@ -576,7 +576,7 @@ fun GatewayLanScreen(
     mintedSecret?.let { secret ->
         AlertDialog(
             onDismissRequest = { mintedSecret = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("密钥已创建", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(
@@ -601,7 +601,7 @@ fun GatewayLanScreen(
     confirmDeleteKey?.let { key ->
         AlertDialog(
             onDismissRequest = { confirmDeleteKey = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("删除密钥", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = { Text("确定删除「${key.name}」？", color = c.fg2) },
             confirmButton = {
@@ -653,7 +653,7 @@ fun GatewayLanScreen(
     confirmRemovePeer?.let { peer ->
         AlertDialog(
             onDismissRequest = { confirmRemovePeer = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("断开远程 Magpie", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = { Text("确定断开与「${peer.label}」的模型互通？", color = c.fg2) },
             confirmButton = {

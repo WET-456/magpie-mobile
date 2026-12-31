@@ -483,13 +483,47 @@ class MagpieApiClientTest {
         assertEquals("/api/plugin-pages", server.takeRequest().path)
     }
 
+    @Test
+    fun pluginUpdatesAutoUpdateAndWallpaperHitExactGoRoutes() = runBlocking {
+        // 1. GET /api/plugins/updates
+        server.enqueue(
+            MockResponse().setBody(
+                """{"checked":"2026-12-31T10:00:00Z","waiting":[{"spec":"demo-plugin@latest","package":"demo-plugin","version":"1.0.0","latest":"1.1.0"}],"updated":[{"package":"@magpie-community/opencode-kiro-auth","from":"0.1.0","to":"0.2.0","at":"2026-12-31T09:00:00Z"}]}""",
+            ),
+        )
+        val updates = api.getPluginUpdates()
+        assertEquals(1, updates.waiting.size)
+        assertEquals("1.1.0", updates.waiting.single().latest)
+        assertEquals("0.2.0", updates.updated.single().to)
+        assertEquals("/api/plugins/updates", server.takeRequest().path)
+
+        // 2. POST /api/plugins/autoupdate
+        server.enqueue(
+            MockResponse().setBody(
+                """{"plugins":[{"spec":"demo-plugin@latest","auto":true,"autoWanted":true}],"bun":true}""",
+            ),
+        )
+        val toggled = api.setPluginAutoUpdate("demo-plugin@latest", "on")
+        assertTrue(toggled.plugins.single().autoWanted)
+        val autoReq = server.takeRequest()
+        assertEquals("/api/plugins/autoupdate", autoReq.path)
+        assertTrue(autoReq.body.readUtf8().contains("\"value\":\"on\""))
+
+        // 3. POST /api/appearance/wallpaper (show)
+        server.enqueue(MockResponse().setBody("""{"wallpaperShow":35}"""))
+        api.setWallpaperShow(35)
+        val wallReq = server.takeRequest()
+        assertEquals("/api/appearance/wallpaper", wallReq.path)
+        assertTrue(wallReq.body.readUtf8().contains("\"show\":35"))
+    }
+
     private fun fakeSharedPrefs(store: MutableMap<String, Any?>): SharedPreferences {
         val editor = Proxy.newProxyInstance(
             SharedPreferences.Editor::class.java.classLoader,
             arrayOf(SharedPreferences.Editor::class.java),
         ) { proxy, method, args ->
             when (method.name) {
-                "putString", "putInt", "putBoolean" -> {
+                "putString", "putInt", "putLong", "putFloat", "putBoolean" -> {
                     store[args[0] as String] = args[1]
                     proxy
                 }
@@ -509,6 +543,8 @@ class MagpieApiClientTest {
             when (method.name) {
                 "getString" -> store[args[0] as String] as? String ?: args[1]
                 "getInt" -> store[args[0] as String] as? Int ?: args[1]
+                "getLong" -> store[args[0] as String] as? Long ?: args[1]
+                "getFloat" -> store[args[0] as String] as? Float ?: args[1]
                 "getBoolean" -> store[args[0] as String] as? Boolean ?: args[1]
                 "edit" -> editor
                 else -> null

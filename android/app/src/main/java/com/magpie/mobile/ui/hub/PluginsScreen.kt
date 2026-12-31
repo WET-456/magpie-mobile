@@ -1,6 +1,8 @@
 package com.magpie.mobile.ui.hub
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,10 +28,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.Login
@@ -73,9 +77,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -96,6 +102,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -105,6 +112,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
@@ -116,6 +124,7 @@ import com.magpie.mobile.data.PluginHeldInfo
 import com.magpie.mobile.data.PluginListingItem
 import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.data.PluginSubItem
+import com.magpie.mobile.plugins.LocalPluginImporter
 import com.magpie.mobile.plugins.MobilePluginTier
 import com.magpie.mobile.plugins.PluginCardAction
 import com.magpie.mobile.plugins.PluginCategoryFilter
@@ -189,6 +198,8 @@ fun PluginsScreen(
     val scope = rememberCoroutineScope()
 
     val showDesktopOptIn by app.prefs.showDesktopAgentPlugins.collectAsState()
+    val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
+    val updateState by app.updates.state.collectAsState()
     val index by app.pluginCatalog.index.collectAsState()
 
     var tab by remember { mutableStateOf(PluginTab.DISCOVER) }
@@ -477,16 +488,17 @@ fun PluginsScreen(
         spec: String,
         off: Boolean? = null,
         seen: Int? = null,
+        value: String? = null,
         options: JsonObject? = null,
         clearOptions: Boolean = false,
         okMsg: String? = null,
     ) {
-        val affectsCatalog = op == "add" || op == "remove" || op == "upgrade" || op == "off"
+        val affectsCatalog = op == "add" || op == "remove" || op == "upgrade" || op == "off" || op == "update"
         scope.launch {
             busyKey = key
             safeSuspendCatching {
                 app.catalogSync.runPluginMutation(affectsCatalog = affectsCatalog) {
-                    app.api.pluginOp(op, spec, off = off, seen = seen, options = options, clearOptions = clearOptions)
+                    app.api.pluginOp(op, spec, off = off, seen = seen, value = value, options = options, clearOptions = clearOptions)
                 }
             }.onSuccess { resp ->
                 if (resp.held != null) {
@@ -506,6 +518,23 @@ fun PluginsScreen(
                 Toast.makeText(context, "操作失败: ${it.message}", Toast.LENGTH_SHORT).show()
             }
             busyKey = null
+        }
+    }
+
+    val localPluginPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busyKey = "manual"
+            safeSuspendCatching { LocalPluginImporter.stageFromUri(context, uri) }
+                .onSuccess { staged ->
+                    runOp("manual", "add", staged.specPath, okMsg = "已从本地安装 ${staged.displayName}")
+                }
+                .onFailure { err ->
+                    busyKey = null
+                    Toast.makeText(context, "本地导入失败: ${err.message}", Toast.LENGTH_LONG).show()
+                }
         }
     }
 
@@ -541,7 +570,7 @@ fun PluginsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "插件",
@@ -691,10 +720,10 @@ fun PluginsScreen(
                                 modifier = Modifier
                                     .height(32.dp)
                                     .clip(CircleShape)
-                                    .background(if (selected) c.ink else c.card)
+                                    .background(if (selected) c.primaryBtn else c.card)
                                     .border(
                                         width = 0.75.dp,
-                                        color = if (selected) c.ink else c.line,
+                                        color = if (selected) c.primaryBtn else c.line,
                                         shape = CircleShape,
                                     )
                                     .clickable { filterQuery = filterQuery.copy(category = cat) }
@@ -705,14 +734,14 @@ fun PluginsScreen(
                                     Icon(
                                         imageVector = pluginKindGlyph(k),
                                         contentDescription = null,
-                                        tint = if (selected) c.onInk else kindColor(c, k),
+                                        tint = if (selected) c.onPrimaryBtn else kindColor(c, k),
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 Text(
                                     text = cat.labelZh,
-                                    color = if (selected) c.onInk else c.fg,
+                                    color = if (selected) c.onPrimaryBtn else c.fg,
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
@@ -721,7 +750,7 @@ fun PluginsScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = cnt.toString(),
-                                        color = if (selected) c.onInk.copy(alpha = 0.72f) else c.muted,
+                                        color = if (selected) c.onPrimaryBtn.copy(alpha = 0.76f) else c.muted,
                                         fontSize = 10.5.sp,
                                         fontFamily = MagpieMono,
                                         maxLines = 1,
@@ -795,6 +824,54 @@ fun PluginsScreen(
                             )
                         }
                     } else {
+                        item(key = "installed-update-bar", contentType = "header") {
+                            PluginAutoUpdateBanner(
+                                autoUpdateOn = autoUpdatePlugins,
+                                checking = updateState.pluginChecking,
+                                updatingAll = updateState.pluginUpdatingAll,
+                                done = updateState.pluginUpdateDone,
+                                total = updateState.pluginUpdateTotal,
+                                pendingCount = updateState.pendingPluginCount,
+                                recentUpdatedCount = updateState.recentAutoUpdated.size,
+                                enabled = gatewayReady,
+                                onToggleAuto = { nextOn ->
+                                    app.prefs.setAutoUpdatePlugins(nextOn)
+                                    Toast.makeText(
+                                        context,
+                                        if (nextOn) "已开启插件自动更新" else "已关闭插件自动更新",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    if (nextOn && gatewayReady) {
+                                        scope.launch { app.updates.syncPluginUpdatesFromGateway(triggerCheckIfStale = false) }
+                                    }
+                                },
+                                onCheckNow = {
+                                    scope.launch {
+                                        app.updates.checkPluginUpdatesNow(autoApplyIfEnabled = autoUpdatePlugins)
+                                            .onSuccess { n ->
+                                                val msg = when {
+                                                    n == 0 -> "所有已装插件均为最新版"
+                                                    autoUpdatePlugins -> "发现 $n 个更新，已自动升级"
+                                                    else -> "发现 $n 个插件有新版本"
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                refreshTick++
+                                            }
+                                            .onFailure { Toast.makeText(context, "检查更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                    }
+                                },
+                                onUpdateAll = {
+                                    scope.launch {
+                                        app.updates.updateAllPluginsNow(silent = false)
+                                            .onSuccess { n ->
+                                                Toast.makeText(context, "已完成 $n 个插件更新", Toast.LENGTH_SHORT).show()
+                                                refreshTick++
+                                            }
+                                            .onFailure { Toast.makeText(context, "批量更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                    }
+                                },
+                            )
+                        }
                         items(installed, key = { "e:" + it.spec }, contentType = { "installed" }) { e ->
                             val listing = listingFor(e)
                             val matchedSubs = subsFor(e, listing)
@@ -1133,6 +1210,17 @@ fun PluginsScreen(
             onInstall = { liveListing?.let(::install) },
             onUpgrade = { liveEntry?.let(::upgrade) },
             onToggle = { on -> liveEntry?.let { runOp(it.spec, "off", it.spec, off = !on) } },
+            onToggleAutoUpdate = { nextAuto ->
+                liveEntry?.let {
+                    runOp(
+                        key = it.spec,
+                        op = "autoupdate",
+                        spec = it.spec,
+                        value = if (nextAuto) "on" else "off",
+                        okMsg = if (nextAuto) "已为该插件开启自动更新" else "已为该插件关闭自动更新",
+                    )
+                }
+            },
             onSignIn = { liveEntry?.let { detail = null; signIn(it, liveListing) } },
             onManageAccounts = if (signedSub != null && onOpenProvider != null) {
                 {
@@ -1202,6 +1290,11 @@ fun PluginsScreen(
                 manualInitialSpec = ""
                 runOp("manual", "add", specInput, okMsg = "已安装 $specInput")
             },
+            onPickLocal = {
+                showManualInstall = false
+                manualInitialSpec = ""
+                localPluginPicker.launch(arrayOf("*/*"))
+            },
             onDismiss = {
                 showManualInstall = false
                 manualInitialSpec = ""
@@ -1226,7 +1319,7 @@ fun PluginsScreen(
         val titleName = PluginMarket.shownName(e, listingFor(e))
         AlertDialog(
             onDismissRequest = { removeTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("卸载 $titleName？", color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
@@ -1798,7 +1891,7 @@ private fun GithubStars(stars: Int) {
 private fun ActionPill(action: PluginCardAction, busy: Boolean, onClick: () -> Unit) {
     val c = MagpieTheme.colors
     val (label, bg, fg) = when (action) {
-        PluginCardAction.INSTALL -> Triple("安装", c.ink, c.onInk)
+        PluginCardAction.INSTALL -> Triple("安装", c.primaryBtn, c.onPrimaryBtn)
         PluginCardAction.SIGN_IN -> Triple("登录", c.accent, c.accentFg)
         PluginCardAction.OPEN_PAGE -> Triple("打开", c.accent, c.accentFg)
         PluginCardAction.UPDATE -> Triple("更新", c.accent, c.accentFg)
@@ -1937,7 +2030,13 @@ private fun InstalledPluginCard(
                     PmChip(pName, bg = c.accentSoft, fg = c.accent)
                 }
             }
+            if (entry.spec.startsWith("/") || entry.spec.startsWith("file://")) {
+                PmChip("本地", bg = c.pill, fg = c.fg2)
+            }
             if (update) PmChip("v${entry.version} → v${entry.latest}", bg = c.accentSoft, fg = c.accent, mono = true)
+            else if (entry.autoUpdated != null && entry.autoUpdated.to == entry.version && entry.version.isNotBlank()) {
+                PmChip("已自动更新 v${entry.autoUpdated.to}", bg = c.greenSoft, fg = c.green, mono = true)
+            }
         }
 
         // Middleware / Request Hook telemetry line
@@ -2050,13 +2149,16 @@ private fun InstalledPluginCard(
                     onClick = { onToggleTools(sv.plugin, !sv.on) },
                 )
             }
-            SmallAction(
-                Icons.Outlined.Upgrade,
-                if (update) "更新" else "检查更新",
-                if (update) c.accent else c.fg2,
-                enabled = !busy,
-                onClick = onUpgrade,
-            )
+            val isLocalPlugin = entry.spec.startsWith("/") || entry.spec.startsWith("file://")
+            if (!isLocalPlugin) {
+                SmallAction(
+                    Icons.Outlined.Upgrade,
+                    if (update) "更新" else "检查更新",
+                    if (update) c.accent else c.fg2,
+                    enabled = !busy,
+                    onClick = onUpgrade,
+                )
+            }
             Spacer(Modifier.weight(1f))
             if (busy) {
                 CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
@@ -2210,6 +2312,7 @@ private fun PluginDetailSheet(
     onInstall: () -> Unit,
     onUpgrade: () -> Unit,
     onToggle: (Boolean) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
     onSignIn: () -> Unit,
     onManageAccounts: (() -> Unit)?,
     onOpenPage: (() -> Unit)?,
@@ -2512,6 +2615,34 @@ private fun PluginDetailSheet(
             }
 
             if (entry != null) {
+                val isLocalPath = entry.spec.startsWith("/") || entry.spec.startsWith("file://")
+                if (!isLocalPath && !entry.pinned) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.card2)
+                            .clickable(enabled = !busy) { onToggleAutoUpdate(!entry.autoWanted) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("自动更新此插件", color = c.fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = if (entry.autoWanted) "内核将定期检查并静默升级到最新版本" else "发现新版本时仅提示，等待手动更新",
+                                color = c.muted,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = entry.autoWanted,
+                            onCheckedChange = { onToggleAutoUpdate(it) },
+                            enabled = !busy,
+                            colors = magpieSwitchColors(),
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { onToggle(entry.off) },
@@ -2519,7 +2650,7 @@ private fun PluginDetailSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text(if (entry.off) "启用" else "停用", fontSize = 13.sp, color = c.fg) }
-                    if (!PluginMarket.hasUpdate(entry)) {
+                    if (!isLocalPath && !PluginMarket.hasUpdate(entry)) {
                         OutlinedButton(
                             onClick = onUpgrade,
                             enabled = !busy,
@@ -2676,48 +2807,207 @@ private fun PluginOptionsSheet(
 // ---------------------------------------------------------------------------------------------
 
 @Composable
+private fun PluginAutoUpdateBanner(
+    autoUpdateOn: Boolean,
+    checking: Boolean,
+    updatingAll: Boolean,
+    done: Int,
+    total: Int,
+    pendingCount: Int,
+    recentUpdatedCount: Int,
+    enabled: Boolean,
+    onToggleAuto: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onUpdateAll: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    MagpieCard(cornerRadius = 18.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            updatingAll -> "正在批量更新插件…"
+                            pendingCount > 0 -> "有 $pendingCount 个插件可更新"
+                            else -> "自动更新插件"
+                        },
+                        color = if (pendingCount > 0) c.accent else c.fg,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when {
+                            updatingAll && total > 0 -> "进度 $done / $total"
+                            checking -> "正在检查最新插件版本…"
+                            autoUpdateOn && recentUpdatedCount > 0 -> "已开启 · 近期自动升级 $recentUpdatedCount 次"
+                            autoUpdateOn -> "内核定时静默升级"
+                            else -> "当前为手动更新"
+                        },
+                        color = c.muted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                val actionBg = if (pendingCount > 0) c.primaryBtn else c.pill
+                val actionFg = if (pendingCount > 0) c.onPrimaryBtn else c.fg2
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(CircleShape)
+                        .background(actionBg)
+                        .clickable(enabled = enabled && !checking && !updatingAll) {
+                            if (pendingCount > 0) onUpdateAll() else onCheckNow()
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (checking || updatingAll) {
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, color = if (pendingCount > 0) c.onPrimaryBtn else c.accent, modifier = Modifier.size(12.dp))
+                    } else {
+                        Icon(
+                            imageVector = if (pendingCount > 0) Icons.Outlined.Upgrade else Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = actionFg,
+                            modifier = Modifier.size(13.5.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (pendingCount > 0) "更新 $pendingCount" else "检查",
+                            color = actionFg,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = autoUpdateOn,
+                    onCheckedChange = onToggleAuto,
+                    enabled = enabled && !updatingAll,
+                    colors = magpieSwitchColors(),
+                )
+            }
+            if (updatingAll && total > 0) {
+                LinearProgressIndicator(
+                    progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                    color = c.accent,
+                    trackColor = c.pill,
+                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ManualInstallDialog(
     initialSpec: String = "",
     busy: Boolean,
     onInstall: (String) -> Unit,
+    onPickLocal: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
     var spec by remember(initialSpec) { mutableStateOf(initialSpec) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.card,
-        title = { Text("手动安装桌面 / 社区插件", color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "支持任意 OpenCode / Magpie npm 插件包名，或 GitHub 仓库（如 github:owner/repo）。",
-                    color = c.muted,
-                    fontSize = 12.5.sp,
-                )
-                OutlinedTextField(
-                    value = spec,
-                    onValueChange = { spec = it },
-                    placeholder = { Text("@scope/pkg 或 github:owner/repo", fontSize = 12.5.sp) },
-                    singleLine = true,
-                    textStyle = TextStyle(fontFamily = MagpieMono, fontSize = 13.sp, color = c.fg),
-                    shape = RoundedCornerShape(12.dp),
+    val canInstall = !busy && spec.trim().isNotEmpty()
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = c.sheet,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("安装插件", color = c.fg, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "输入 npm 包名或 github:owner/repo，或本地导入",
+                        color = c.muted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.card2)
+                        .border(0.75.dp, c.line, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (spec.isEmpty()) {
+                        Text(
+                            text = "@scope/pkg 或 github:owner/repo",
+                            color = c.muted,
+                            fontSize = 12.5.sp,
+                            fontFamily = MagpieMono,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = spec,
+                        onValueChange = { spec = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = MagpieMono, fontSize = 12.5.sp, color = c.fg),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.pill)
+                        .clickable(enabled = !busy, onClick = onPickLocal),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                        contentDescription = null,
+                        tint = c.fg,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("从本地安装", color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) { Text("取消", color = c.muted, fontSize = 13.sp) }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = { onInstall(spec.trim()) },
+                        enabled = canInstall,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) { Text("安装", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onInstall(spec.trim()) },
-                enabled = !busy && spec.trim().isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-            ) { Text("安装") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = c.muted) }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -2729,7 +3019,7 @@ private fun HeldScanDialog(
     val c = MagpieTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.card,
+        containerColor = c.sheet,
         title = { Text("插件安全检查提示", color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(

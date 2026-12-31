@@ -14,6 +14,30 @@ class MagpiePreferences(context: Context) {
     private val _themeMode = MutableStateFlow(readThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    // Desktop-parity accent color (#rrggbb; "" keeps Magpie's default palette).
+    private val _accentHex = MutableStateFlow(sp.getString(KEY_ACCENT_HEX, "") ?: "")
+    val accentHex: StateFlow<String> = _accentHex.asStateFlow()
+
+    // Custom background image version stamp (0 = no wallpaper), visibility 10..100%, and quick-hide toggle.
+    private val _wallpaperVersion = MutableStateFlow(sp.getLong(KEY_WALLPAPER_VERSION, 0L))
+    val wallpaperVersion: StateFlow<Long> = _wallpaperVersion.asStateFlow()
+
+    private val _wallpaperShow = MutableStateFlow(sp.getInt(KEY_WALLPAPER_SHOW, 24).coerceIn(10, 100))
+    val wallpaperShow: StateFlow<Int> = _wallpaperShow.asStateFlow()
+
+    private val _wallpaperOff = MutableStateFlow(sp.getBoolean(KEY_WALLPAPER_OFF, false))
+    val wallpaperOff: StateFlow<Boolean> = _wallpaperOff.asStateFlow()
+
+    // Automatic update preferences (App GitHub Releases + Magpie Plugins).
+    private val _autoCheckAppUpdate = MutableStateFlow(sp.getBoolean(KEY_AUTO_CHECK_APP_UPDATE, true))
+    val autoCheckAppUpdate: StateFlow<Boolean> = _autoCheckAppUpdate.asStateFlow()
+
+    private val _autoUpdatePlugins = MutableStateFlow(sp.getBoolean(KEY_AUTO_UPDATE_PLUGINS, true))
+    val autoUpdatePlugins: StateFlow<Boolean> = _autoUpdatePlugins.asStateFlow()
+
+    private val _updateIntervalHours = MutableStateFlow(sp.getInt(KEY_UPDATE_INTERVAL_HOURS, 6).coerceIn(1, 168))
+    val updateIntervalHours: StateFlow<Int> = _updateIntervalHours.asStateFlow()
+
     private val _language = MutableStateFlow(sp.getString(KEY_LANG, "zh") ?: "zh")
     val language: StateFlow<String> = _language.asStateFlow()
 
@@ -112,6 +136,56 @@ class MagpiePreferences(context: Context) {
         sp.edit().putString(KEY_THEME, mode.name).apply()
         _themeMode.value = mode
     }
+
+    fun setAccentHex(hex: String) {
+        val clean = hex.trim().lowercase()
+        sp.edit().putString(KEY_ACCENT_HEX, clean).apply()
+        _accentHex.value = clean
+    }
+
+    fun setWallpaperVersion(version: Long) {
+        sp.edit().putLong(KEY_WALLPAPER_VERSION, version).apply()
+        _wallpaperVersion.value = version
+    }
+
+    fun setWallpaperShow(show: Int) {
+        val clamped = show.coerceIn(10, 100)
+        sp.edit().putInt(KEY_WALLPAPER_SHOW, clamped).apply()
+        _wallpaperShow.value = clamped
+    }
+
+    fun setWallpaperOff(off: Boolean) {
+        sp.edit().putBoolean(KEY_WALLPAPER_OFF, off).apply()
+        _wallpaperOff.value = off
+    }
+
+    fun setAutoCheckAppUpdate(on: Boolean) {
+        sp.edit().putBoolean(KEY_AUTO_CHECK_APP_UPDATE, on).apply()
+        _autoCheckAppUpdate.value = on
+    }
+
+    fun setAutoUpdatePlugins(on: Boolean) {
+        sp.edit().putBoolean(KEY_AUTO_UPDATE_PLUGINS, on).apply()
+        _autoUpdatePlugins.value = on
+    }
+
+    fun setUpdateIntervalHours(hours: Int) {
+        val clamped = hours.coerceIn(1, 168)
+        sp.edit().putInt(KEY_UPDATE_INTERVAL_HOURS, clamped).apply()
+        _updateIntervalHours.value = clamped
+    }
+
+    var lastAppUpdateCheckAt: Long
+        get() = sp.getLong(KEY_LAST_APP_UPDATE_CHECK, 0L)
+        set(value) {
+            sp.edit().putLong(KEY_LAST_APP_UPDATE_CHECK, value).apply()
+        }
+
+    var skippedAppVersion: String
+        get() = sp.getString(KEY_SKIPPED_APP_VERSION, "") ?: ""
+        set(value) {
+            sp.edit().putString(KEY_SKIPPED_APP_VERSION, value.trim()).apply()
+        }
 
     fun setLanguage(lang: String) {
         val norm = if (lang == "en") "en" else "zh"
@@ -261,6 +335,15 @@ class MagpiePreferences(context: Context) {
         private const val KEY_REMOTE_URL = "remote_url"
         private const val KEY_REMOTE_KEY = "remote_key"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_ACCENT_HEX = "accent_hex"
+        private const val KEY_WALLPAPER_VERSION = "wallpaper_version"
+        private const val KEY_WALLPAPER_SHOW = "wallpaper_show"
+        private const val KEY_WALLPAPER_OFF = "wallpaper_off"
+        private const val KEY_AUTO_CHECK_APP_UPDATE = "auto_check_app_update"
+        private const val KEY_AUTO_UPDATE_PLUGINS = "auto_update_plugins"
+        private const val KEY_UPDATE_INTERVAL_HOURS = "update_interval_hours"
+        private const val KEY_LAST_APP_UPDATE_CHECK = "last_app_update_check_at"
+        private const val KEY_SKIPPED_APP_VERSION = "skipped_app_version"
         private const val KEY_LANG = "language"
         private const val KEY_WAKE_LOCK = "keep_wake_lock"
         private const val KEY_LAN_WEB_ACCESS = "lan_web_access"

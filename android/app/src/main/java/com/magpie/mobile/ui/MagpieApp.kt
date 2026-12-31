@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -75,9 +76,12 @@ import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.R
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.PreloadState
+import com.magpie.mobile.core.WallpaperStorage
 import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.ui.agents.AgentsScreen
+import com.magpie.mobile.ui.components.MagpieWallpaperLayer
 import com.magpie.mobile.ui.components.QrCodeDialog
+import com.magpie.mobile.ui.hub.AppUpdateDialog
 import com.magpie.mobile.ui.hub.GatewayLanScreen
 import com.magpie.mobile.ui.hub.MaskingScreen
 import com.magpie.mobile.ui.hub.PluginPageHostOverlay
@@ -124,8 +128,18 @@ fun MagpieApp(
     onDeepLinkConsumed: () -> Unit = {},
 ) {
     val themeMode by app.prefs.themeMode.collectAsState()
+    val accentHex by app.prefs.accentHex.collectAsState()
+    val wallpaperVersion by app.prefs.wallpaperVersion.collectAsState()
+    val wallpaperShow by app.prefs.wallpaperShow.collectAsState()
+    val wallpaperOff by app.prefs.wallpaperOff.collectAsState()
     val status by app.daemon.status.collectAsState()
     val preloadState by app.preloader.state.collectAsState()
+    val updateState by app.updates.state.collectAsState()
+
+    val wallpaperFile = remember { WallpaperStorage.wallpaperFile(app) }
+    val showWallpaper = remember(wallpaperVersion, wallpaperOff) {
+        wallpaperVersion > 0L && !wallpaperOff && wallpaperFile.isFile
+    }
 
     var currentTab by remember { mutableStateOf(MainTab.AGENTS) }
     var subPage by remember { mutableStateOf<SubPage?>(null) }
@@ -137,6 +151,7 @@ fun MagpieApp(
     var pendingPluginSpec by remember { mutableStateOf<String?>(null) }
     var providersRefreshSignal by remember { mutableIntStateOf(0) }
     var showQr by remember { mutableStateOf(false) }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
     var showOnboarding by remember { mutableStateOf(!app.prefs.onboardingDone) }
     var showEntrance by remember { mutableStateOf(!app.hasPlayedEntranceAnim && app.prefs.onboardingDone) }
 
@@ -210,7 +225,12 @@ fun MagpieApp(
         label = "workspace-reveal-scale",
     )
 
-    MagpieMobileTheme(themeMode = themeMode) {
+    MagpieMobileTheme(
+        themeMode = themeMode,
+        accentHex = accentHex,
+        hasWallpaper = showWallpaper,
+        wallpaperShow = wallpaperShow,
+    ) {
         val c = MagpieTheme.colors
 
         Box(
@@ -218,8 +238,15 @@ fun MagpieApp(
                 .fillMaxSize()
                 .background(c.bg),
         ) {
+            MagpieWallpaperLayer(
+                wallpaperFile = wallpaperFile,
+                wallpaperVersion = wallpaperVersion,
+                wallpaperShow = wallpaperShow,
+                enabled = showWallpaper,
+            )
+
             Scaffold(
-                containerColor = c.bg,
+                containerColor = c.canvas,
                 modifier = Modifier.graphicsLayer {
                     scaleX = workspaceScale
                     scaleY = workspaceScale
@@ -228,6 +255,7 @@ fun MagpieApp(
                     T3ExpressiveBottomBar(
                         tabs = MainTab.entries,
                         currentTab = currentTab,
+                        settingsHasBadge = updateState.hasAnyUpdate,
                         onSelect = { currentTab = it },
                     )
                 },
@@ -235,7 +263,7 @@ fun MagpieApp(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(c.bg)
+                        .background(c.canvas)
                         .padding(innerPadding),
                 ) {
                     AnimatedContent(
@@ -274,6 +302,7 @@ fun MagpieApp(
                                     onOpenRouting = { subPage = SubPage.ROUTING },
                                     onOpenMasking = { subPage = SubPage.MASKING },
                                     onOpenGateway = { subPage = SubPage.GATEWAY },
+                                    onOpenAppUpdate = { showAppUpdateDialog = true },
                                     onReplayOnboarding = { showOnboarding = true },
                                 )
                             }
@@ -297,41 +326,52 @@ fun MagpieApp(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(c.bg)
-                        .systemBarsPadding(),
+                        .background(c.bg),
                 ) {
-                    when (subPage ?: lastSubPage) {
-                        SubPage.PLUGINS -> PluginsScreen(
-                            app = app,
-                            status = status,
-                            onBack = {
-                                subPage = null
-                                providersRefreshSignal++
-                            },
-                            onOpenProvider = { editingProviderId = it },
-                            onOpenPluginPage = { activePluginPage = it },
-                            pendingOpenSpec = pendingPluginSpec,
-                            onPendingOpenSpecConsumed = { pendingPluginSpec = null },
-                        )
-                        SubPage.ROUTING -> RoutingScreen(
-                            app = app,
-                            status = status,
-                            onBack = {
-                                subPage = null
-                                providersRefreshSignal++
-                            },
-                        )
-                        SubPage.MASKING -> MaskingScreen(
-                            app = app,
-                            status = status,
-                            onBack = { subPage = null },
-                        )
-                        SubPage.GATEWAY -> GatewayLanScreen(
-                            app = app,
-                            status = status,
-                            onBack = { subPage = null },
-                            onOpenQr = { showQr = true },
-                        )
+                    MagpieWallpaperLayer(
+                        wallpaperFile = wallpaperFile,
+                        wallpaperVersion = wallpaperVersion,
+                        wallpaperShow = wallpaperShow,
+                        enabled = showWallpaper,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding(),
+                    ) {
+                        when (subPage ?: lastSubPage) {
+                            SubPage.PLUGINS -> PluginsScreen(
+                                app = app,
+                                status = status,
+                                onBack = {
+                                    subPage = null
+                                    providersRefreshSignal++
+                                },
+                                onOpenProvider = { editingProviderId = it },
+                                onOpenPluginPage = { activePluginPage = it },
+                                pendingOpenSpec = pendingPluginSpec,
+                                onPendingOpenSpecConsumed = { pendingPluginSpec = null },
+                            )
+                            SubPage.ROUTING -> RoutingScreen(
+                                app = app,
+                                status = status,
+                                onBack = {
+                                    subPage = null
+                                    providersRefreshSignal++
+                                },
+                            )
+                            SubPage.MASKING -> MaskingScreen(
+                                app = app,
+                                status = status,
+                                onBack = { subPage = null },
+                            )
+                            SubPage.GATEWAY -> GatewayLanScreen(
+                                app = app,
+                                status = status,
+                                onBack = { subPage = null },
+                                onOpenQr = { showQr = true },
+                            )
+                        }
                     }
                 }
             }
@@ -353,22 +393,33 @@ fun MagpieApp(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(c.bg)
-                            .systemBarsPadding(),
+                            .background(c.bg),
                     ) {
-                        ProviderModelsScreen(
-                            app = app,
-                            status = status,
-                            providerId = activeId,
-                            onBack = {
-                                editingProviderId = null
-                                providersRefreshSignal++
-                            },
-                            onDeleted = {
-                                editingProviderId = null
-                                providersRefreshSignal++
-                            },
+                        MagpieWallpaperLayer(
+                            wallpaperFile = wallpaperFile,
+                            wallpaperVersion = wallpaperVersion,
+                            wallpaperShow = wallpaperShow,
+                            enabled = showWallpaper,
                         )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .systemBarsPadding(),
+                        ) {
+                            ProviderModelsScreen(
+                                app = app,
+                                status = status,
+                                providerId = activeId,
+                                onBack = {
+                                    editingProviderId = null
+                                    providersRefreshSignal++
+                                },
+                                onDeleted = {
+                                    editingProviderId = null
+                                    providersRefreshSignal++
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -433,6 +484,16 @@ fun MagpieApp(
                 onDismiss = { showQr = false },
             )
         }
+
+        val offerRelease = updateState.appRelease
+        if (showAppUpdateDialog && offerRelease != null) {
+            AppUpdateDialog(
+                app = app,
+                release = offerRelease,
+                downloadState = updateState.appDownload,
+                onDismiss = { showAppUpdateDialog = false },
+            )
+        }
     }
 }
 
@@ -446,6 +507,7 @@ fun MagpieApp(
 private fun T3ExpressiveBottomBar(
     tabs: List<MainTab>,
     currentTab: MainTab,
+    settingsHasBadge: Boolean = false,
     onSelect: (MainTab) -> Unit,
 ) {
     val c = MagpieTheme.colors
@@ -465,7 +527,7 @@ private fun T3ExpressiveBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .height(66.dp)
+                    .height(62.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -500,7 +562,7 @@ private fun T3ExpressiveBottomBar(
                         }
                     }
                     val contentColor by animateColorAsState(
-                        targetValue = if (selected) c.fg else c.muted,
+                        targetValue = if (selected) c.mark else c.muted,
                         animationSpec = tween(durationMillis = if (selected) 90 else 55),
                         label = "nav-fg-${tab.name}",
                     )
@@ -523,8 +585,8 @@ private fun T3ExpressiveBottomBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(64.dp)
-                                .height(32.dp),
+                                .width(62.dp)
+                                .height(30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -542,18 +604,29 @@ private fun T3ExpressiveBottomBar(
                                 contentDescription = tab.label,
                                 tint = contentColor,
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(21.dp)
                                     .graphicsLayer {
                                         scaleX = iconPop.value
                                         scaleY = iconPop.value
                                     },
                             )
+                            if (tab == MainTab.SETTINGS && settingsHasBadge) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 3.dp, end = 15.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .border(1.4.dp, c.navBar, CircleShape),
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(2.5.dp))
                         Text(
                             text = tab.label,
                             color = contentColor,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                         )

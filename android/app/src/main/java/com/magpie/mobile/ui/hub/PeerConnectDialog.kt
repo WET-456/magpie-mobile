@@ -71,7 +71,7 @@ fun ConnectPeerMagpieDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.card,
+        containerColor = c.sheet,
         title = {
             Text(
                 text = "连接另一台 Magpie",
@@ -172,10 +172,10 @@ fun ConnectPeerMagpieDialog(
                 },
                 enabled = canSubmit,
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.onInk, modifier = Modifier.size(14.dp))
+                    CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.onPrimaryBtn, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
                 }
                 Text("连接并同步模型", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)

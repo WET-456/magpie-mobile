@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Refresh
@@ -56,6 +57,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
@@ -230,7 +232,7 @@ fun InsightsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "用量",
@@ -261,7 +263,7 @@ fun InsightsScreen(
             },
         )
 
-        // T3 Code rounded-top white surface sheet
+        // T3 Code rounded-top crisp opaque sheet
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -497,14 +499,14 @@ private fun LimitsTabContent(
                         )
                         Surface(
                             shape = CircleShape,
-                            color = c.ink,
+                            color = c.primaryBtn,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable(enabled = !checkingInAll, onClick = onCheckinAll),
                         ) {
                             Text(
                                 text = if (checkingInAll) "签到中…" else "一键全部签到",
-                                color = c.onInk,
+                                color = c.onPrimaryBtn,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -912,8 +914,17 @@ private fun MinimalUsageChart(
                         )
                     }
                     clipPath(clipPath) {
+                        val isHi = selectedIdx == idx
                         drawRect(
-                            color = if (selectedIdx == idx) barHi else barCol,
+                            brush = Brush.verticalGradient(
+                                colors = if (isHi) {
+                                    listOf(barHi, barHi.copy(alpha = 0.78f))
+                                } else {
+                                    listOf(barHi.copy(alpha = 0.72f), barCol)
+                                },
+                                startY = top,
+                                endY = h,
+                            ),
                             topLeft = Offset(left, top),
                             size = Size(barW, barH),
                         )
@@ -984,19 +995,37 @@ private fun RankedRow(
 
 @Composable
 private fun CenteredHint(text: String) {
+    val c = MagpieTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 32.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            color = MagpieTheme.colors.muted,
-            fontSize = 14.5.sp,
-            lineHeight = 22.sp,
-            textAlign = TextAlign.Center,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.BarChart,
+                    contentDescription = null,
+                    tint = c.muted,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = text,
+                color = c.muted,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -1015,7 +1044,7 @@ private fun RequestLedgerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -1095,7 +1124,7 @@ private fun RequestDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {

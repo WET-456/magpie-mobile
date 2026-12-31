@@ -29,6 +29,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -123,6 +125,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.graphics.drawable.toBitmap
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.magpie.mobile.MagpieApplication
@@ -130,6 +134,7 @@ import com.magpie.mobile.plugins.QuotaMeterModel
 import com.magpie.mobile.plugins.QuotaPaceKind
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
+import java.io.File
 
 fun copyToClipboard(context: Context, label: String, text: String, toast: String = "已复制") {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -154,7 +159,7 @@ fun ScreenHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -215,6 +220,7 @@ fun MagpieCard(
     modifier: Modifier = Modifier,
     backgroundColor: Color = MagpieTheme.colors.card,
     cornerRadius: Dp = 20.dp,
+    borderColor: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -237,6 +243,7 @@ fun MagpieCard(
             ),
         shape = shape,
         color = backgroundColor,
+        border = borderColor?.let { BorderStroke(0.65.dp, it) },
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -280,13 +287,26 @@ fun GroupedListRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(14.dp))
+            val tintedBg = if (iconTint != c.fg && iconTint != c.fg2) {
+                iconTint.copy(alpha = if (c.isDark) 0.16f else 0.12f)
+            } else {
+                c.pill
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tintedBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -338,12 +358,14 @@ fun SectionHeaderText(
     text: String,
     modifier: Modifier = Modifier,
 ) {
+    val c = MagpieTheme.colors
     Text(
         text = text,
-        color = MagpieTheme.colors.muted,
+        color = if (c.hasWallpaper) c.fg2 else c.muted,
         fontSize = 12.5.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.2.sp,
+        modifier = modifier.padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
     )
 }
 
@@ -471,7 +493,7 @@ fun <T> SegmentedControl(
                 val isOn = value == selected
                 val interaction = remember { MutableInteractionSource() }
                 val textColor by animateColorAsState(
-                    targetValue = if (isOn) c.fg else c.muted,
+                    targetValue = if (isOn) c.mark else c.muted,
                     animationSpec = tween(durationMillis = 120),
                     label = "seg-label-color",
                 )
@@ -863,7 +885,7 @@ fun QrCodeDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = c.card,
+            color = c.sheet,
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -967,7 +989,7 @@ fun ModelPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -1059,13 +1081,58 @@ fun ModelPickerSheet(
 fun magpieSwitchColors(): SwitchColors {
     val c = MagpieTheme.colors
     return SwitchDefaults.colors(
-        checkedThumbColor = c.onInk,
-        checkedTrackColor = c.ink,
+        checkedThumbColor = if (c.hasCustomAccent) c.accentFg else c.onInk,
+        checkedTrackColor = if (c.hasCustomAccent) c.accent else c.ink,
         checkedBorderColor = Color.Transparent,
         uncheckedThumbColor = if (c.isDark) c.fg2 else Color.White,
         uncheckedTrackColor = if (c.isDark) Color(0xFF3A3A46) else Color(0xFFD2D2DA),
         uncheckedBorderColor = Color.Transparent,
     )
+}
+
+/**
+ * Full-bleed wallpaper layer matching desktop Magpie's `wallCSS`:
+ * draws the theme background, the user's background image (`ContentScale.Crop`), and a smooth
+ * theme-colored veil whose opacity is `(100 - wallpaperShow)%` behind crisp solid cards.
+ */
+@Composable
+fun MagpieWallpaperLayer(
+    wallpaperFile: File,
+    wallpaperVersion: Long,
+    wallpaperShow: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = MagpieTheme.colors
+    val context = LocalContext.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(c.bg),
+    ) {
+        if (enabled && wallpaperVersion > 0L) {
+            val req = remember(wallpaperFile.absolutePath, wallpaperVersion) {
+                ImageRequest.Builder(context)
+                    .data(wallpaperFile)
+                    .memoryCacheKey("wallpaper:$wallpaperVersion")
+                    .diskCacheKey("wallpaper:$wallpaperVersion")
+                    .crossfade(180)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            val veilAlpha = ((100 - wallpaperShow.coerceIn(10, 100)) / 100f).coerceIn(0f, 0.92f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.bg.copy(alpha = veilAlpha)),
+            )
+        }
+    }
 }
 
 fun formatTokens(n: Long): String = when {
@@ -1142,7 +1209,7 @@ fun MagpiePopupMenu(
     }
 
     val shape = RoundedCornerShape(18.dp)
-    val surfaceBg = if (c.isDark) c.card2 else c.card
+    val surfaceBg = c.sheet
     val normalActions = actions.filterNot { it.destructive }
     val destructiveActions = actions.filter { it.destructive }
 

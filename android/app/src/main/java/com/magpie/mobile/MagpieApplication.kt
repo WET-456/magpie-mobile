@@ -8,6 +8,7 @@ import com.magpie.mobile.core.AppPreloader
 import com.magpie.mobile.core.CatalogSyncCoordinator
 import com.magpie.mobile.core.MagpieDaemonManager
 import com.magpie.mobile.core.MagpiePreferences
+import com.magpie.mobile.core.UpdateCoordinator
 import com.magpie.mobile.data.MagpieApiClient
 import com.magpie.mobile.data.MagpieUiCache
 import com.magpie.mobile.plugins.PluginCatalogStore
@@ -25,6 +26,8 @@ class MagpieApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var preloader: AppPreloader
         private set
+    lateinit var updates: UpdateCoordinator
+        private set
     val uiCache: MagpieUiCache = MagpieUiCache()
     var hasPlayedEntranceAnim: Boolean = false
 
@@ -36,6 +39,7 @@ class MagpieApplication : Application(), ImageLoaderFactory {
         catalogSync = CatalogSyncCoordinator(this)
         pluginCatalog = PluginCatalogStore(uiCache, prefs)
         preloader = AppPreloader(this).apply { start() }
+        updates = UpdateCoordinator(this).apply { start() }
     }
 
     /**

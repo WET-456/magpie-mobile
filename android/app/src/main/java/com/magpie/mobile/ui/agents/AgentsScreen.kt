@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -373,7 +374,7 @@ fun AgentsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "Agent",
@@ -437,21 +438,29 @@ fun AgentsScreen(
                         cornerRadius = 18.dp,
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Outlined.BatteryAlert,
-                                    contentDescription = null,
-                                    tint = c.amber,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(c.amber.copy(alpha = if (c.isDark) 0.20f else 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.BatteryAlert,
+                                        contentDescription = null,
+                                        tint = c.amber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(9.dp))
                                 Text(
                                     text = "后台保活未完全放行",
                                     color = c.fg,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -459,17 +468,18 @@ fun AgentsScreen(
                                     text = "稍后",
                                     color = c.muted,
                                     fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .clickable { keepAliveDismissed = true }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
                             Text(
                                 text = "切换到 dsh-go 等客户端时，若系统冻结 Magpie 后台会导致 127.0.0.1:3425 连接超时。请关闭电池优化、允许常驻通知并放行后台运行权限。",
                                 color = c.fg2,
                                 fontSize = 12.sp,
-                                lineHeight = 16.5.sp,
+                                lineHeight = 17.sp,
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -479,30 +489,44 @@ fun AgentsScreen(
                                     Button(
                                         onClick = { KeepAliveHelper.openBatteryExemption(context) },
                                         shape = CircleShape,
-                                        colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                                        colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                         modifier = Modifier.height(34.dp),
                                     ) {
-                                        Text("关闭电池优化", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text("关闭电池优化", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                                 if (!keepAlive.notificationsEnabled) {
-                                    OutlinedButton(
-                                        onClick = { KeepAliveHelper.openNotificationSettings(context) },
+                                    Surface(
                                         shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(34.dp),
+                                        color = c.sheet,
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .clip(CircleShape)
+                                            .clickable { KeepAliveHelper.openNotificationSettings(context) },
                                     ) {
-                                        Text("允许常驻通知", fontSize = 12.sp)
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text("允许常驻通知", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        }
                                     }
                                 }
-                                OutlinedButton(
-                                    onClick = { KeepAliveHelper.openOemAutoStartSettings(context) },
+                                Surface(
                                     shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp),
+                                    color = c.sheet,
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { KeepAliveHelper.openOemAutoStartSettings(context) },
                                 ) {
-                                    Text("后台权限", fontSize = 12.sp)
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("后台权限", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
                         }
@@ -588,9 +612,24 @@ fun AgentsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 22.dp, vertical = 28.dp),
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(c.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SmartToy,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(25.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
                             Text(
                                 text = "主页仅展示已启用的 Agent",
                                 color = c.fg,
@@ -602,18 +641,19 @@ fun AgentsScreen(
                                 text = if (servedModels > 0) "本机网关已就绪（$servedModels 个模型），启用你正在用的手机端 Agent 即可一键接入。" else "本机网关已就绪，点击下方启用你正在用的手机端 Agent。",
                                 color = c.muted,
                                 fontSize = 13.sp,
+                                lineHeight = 19.sp,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(18.dp))
                             Button(
                                 onClick = { showManageSheet = true },
                                 shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("启用手机端 Agent", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                Text("启用手机端 Agent", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -622,27 +662,30 @@ fun AgentsScreen(
 
             if (inactiveAgents.isNotEmpty() && activeHomeAgents.isEmpty()) {
                 item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showOtherExpanded = !showOtherExpanded }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    MagpieCard(
+                        cornerRadius = 16.dp,
+                        onClick = { showOtherExpanded = !showOtherExpanded },
                     ) {
-                        Text(
-                            text = "其他手机端 Agent (${inactiveAgents.size})",
-                            color = c.muted,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (showOtherExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            tint = c.muted,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "其他手机端 Agent (${inactiveAgents.size})",
+                                color = c.fg2,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (showOtherExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = c.muted,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -685,7 +728,7 @@ fun AgentsScreen(
     autoConnectAlert?.let { (agent, outcome) ->
         AlertDialog(
             onDismissRequest = { autoConnectAlert = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = {
                 Text(
                     text = outcome.headline.ifBlank { "「${agent.spec.name}」自动接入失败" },
@@ -934,7 +977,7 @@ private fun MinimalActiveAgentRow(
                 .clip(RoundedCornerShape(12.dp))
                 .background(c.card2)
                 .clickable(onClick = onPickModel)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1014,7 +1057,7 @@ private fun ManageAgentsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -1260,7 +1303,7 @@ private fun AgentWireSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -1476,13 +1519,13 @@ private fun AgentWireSheet(
                             onClick = { exportDshBridgePlugin() },
                             enabled = !dshExporting && status.phase == DaemonPhase.RUNNING,
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(44.dp),
                         ) {
                             if (dshExporting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onPrimaryBtn, modifier = Modifier.size(16.dp))
                             } else {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
                             }
@@ -1512,13 +1555,13 @@ private fun AgentWireSheet(
                             },
                             enabled = !autoConnecting && status.phase == DaemonPhase.RUNNING,
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(44.dp),
                         ) {
                             if (autoConnecting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onInk, modifier = Modifier.size(16.dp))
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.onPrimaryBtn, modifier = Modifier.size(16.dp))
                             } else {
                                 Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
                             }

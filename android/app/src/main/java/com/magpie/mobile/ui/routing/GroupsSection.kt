@@ -114,7 +114,7 @@ fun EditGroupSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.card,
+        containerColor = c.sheet,
         contentColor = c.fg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -189,7 +189,7 @@ fun EditGroupSheet(
                 enabled = name.isNotBlank() && picked.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
             ) {
                 Text("保存路由组")
             }

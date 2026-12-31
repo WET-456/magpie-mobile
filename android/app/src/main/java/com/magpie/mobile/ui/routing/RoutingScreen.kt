@@ -156,7 +156,7 @@ fun RoutingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.bg),
+                .background(c.canvas),
         ) {
             ScreenHeader(
                 title = "路由",

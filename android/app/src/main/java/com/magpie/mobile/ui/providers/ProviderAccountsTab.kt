@@ -431,7 +431,7 @@ internal fun ProviderAccountsTabBody(
         var text by remember(ref) { mutableStateOf(current) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text(if (renameIsKey) "重命名 API Key" else "设置账号备注名", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
@@ -465,7 +465,7 @@ internal fun ProviderAccountsTabBody(
         }
         AlertDialog(
             onDismissRequest = { concurrencyTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("单账号并发上限", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -502,7 +502,7 @@ internal fun ProviderAccountsTabBody(
         }
         AlertDialog(
             onDismissRequest = { capTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("账号用量上限 (%)", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -536,7 +536,7 @@ internal fun ProviderAccountsTabBody(
     removeAccountTarget?.let { (agent, user) ->
         AlertDialog(
             onDismissRequest = { removeAccountTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("移除此账号？", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = { Text("将从 Magpie 移除账号「$user」的本地登录态，不影响上游平台本身。", color = c.muted, fontSize = 13.sp) },
             confirmButton = {
@@ -557,7 +557,7 @@ internal fun ProviderAccountsTabBody(
     removeKeyTarget?.let { k ->
         AlertDialog(
             onDismissRequest = { removeKeyTarget = null },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("移除此 API Key？", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = { Text("确定移除「${k.name.ifBlank { k.masked }}」？", color = c.muted, fontSize = 13.sp) },
             confirmButton = {
@@ -580,7 +580,7 @@ internal fun ProviderAccountsTabBody(
         var keyValue by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddKeyDialog = false },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("添加 API Key", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

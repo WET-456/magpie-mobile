@@ -278,17 +278,17 @@ fun DesktopAuthBrowserDialog(
 
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = c.card,
+            color = c.sheet,
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
-                containerColor = c.card,
+                containerColor = c.sheet,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(c.card)
+                            .background(c.sheet)
                             .statusBarsPadding(),
                     ) {
                         Row(

@@ -1095,6 +1095,11 @@ data class PluginEntryItem(
     val gateway: PluginGatewayState? = null,
     val tools: List<PluginToolItem> = emptyList(),
     val toolsServer: PluginToolsServer? = null,
+    val auto: Boolean = false,
+    val autoWanted: Boolean = false,
+    val pinned: Boolean = false,
+    val autoUpdated: PluginAutoUpdated? = null,
+    val looked: PluginLook? = null,
 ) {
     val displayName: String
         get() {
@@ -1121,6 +1126,69 @@ private fun humanizePackageLabel(raw: String): String {
         part.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
     }
 }
+
+@Serializable
+data class PluginWaitingUpdate(
+    val spec: String = "",
+    val `package`: String = "",
+    val version: String = "",
+    val latest: String = "",
+    val git: Boolean = false,
+)
+
+@Serializable
+data class PluginAutoUpdated(
+    val `package`: String = "",
+    val from: String = "",
+    val to: String = "",
+    val at: String = "",
+)
+
+@Serializable
+data class PluginLook(
+    val at: String = "",
+    val failed: String = "",
+    val why: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class PluginUpdatesResponse(
+    val checked: String = "",
+    val waiting: List<PluginWaitingUpdate> = emptyList(),
+    val updated: List<PluginAutoUpdated> = emptyList(),
+    val looked: Map<String, PluginLook> = emptyMap(),
+)
+
+@Serializable
+data class PluginVersionCheck(
+    val spec: String = "",
+    val `package`: String = "",
+    val version: String = "",
+    val latest: String = "",
+    val status: String = "",
+    val commit: String = "",
+    val head: String = "",
+    val pin: String = "",
+    val why: String = "",
+    val error: String = "",
+    val auto: Boolean = false,
+    val off: Boolean = false,
+)
+
+@Serializable
+data class PluginCheckResponse(
+    val at: String = "",
+    val plugins: List<PluginVersionCheck> = emptyList(),
+    val state: PluginsResponse? = null,
+)
+
+@Serializable
+data class PluginProgressResponse(
+    val done: Int = 0,
+    val total: Int = 0,
+    val waiting: Map<String, String> = emptyMap(),
+)
 
 @Serializable
 data class PluginListingsResponse(

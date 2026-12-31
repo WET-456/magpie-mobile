@@ -847,6 +847,7 @@ class MagpieApiClient(
         spec: String = "",
         off: Boolean? = null,
         seen: Int? = null,
+        value: String? = null,
         options: JsonObject? = null,
         clearOptions: Boolean = false,
     ): PluginsResponse {
@@ -854,10 +855,56 @@ class MagpieApiClient(
             if (spec.isNotBlank()) put("spec", spec)
             if (off != null) put("off", off)
             if (seen != null) put("seen", seen)
+            if (value != null) put("value", value)
             if (clearOptions) put("options", JsonNull)
             else if (options != null) put("options", options)
         }
         return json.decodeFromString(PluginsResponse.serializer(), postText("/api/plugins/$op", body.toString()))
+    }
+
+    /** GET /api/plugins/updates — cached waiting updates & recent automatic plugin updates. */
+    suspend fun getPluginUpdates(): PluginUpdatesResponse =
+        json.decodeFromString(PluginUpdatesResponse.serializer(), getText("/api/plugins/updates"))
+
+    /** POST /api/plugins/check — actively checks npm & GitHub for installed plugin updates. */
+    suspend fun checkPluginUpdates(spec: String = ""): PluginCheckResponse {
+        val body = buildJsonObject {
+            if (spec.isNotBlank()) put("spec", spec)
+        }
+        return json.decodeFromString(PluginCheckResponse.serializer(), postText("/api/plugins/check", body.toString()))
+    }
+
+    /** POST /api/plugins/update — upgrades all installed plugins that have updates available. */
+    suspend fun updateAllPlugins(): PluginsResponse =
+        pluginOp("update")
+
+    /** GET /api/plugins/progress — done/total progress while updating plugins. */
+    suspend fun getPluginProgress(): PluginProgressResponse =
+        json.decodeFromString(PluginProgressResponse.serializer(), getText("/api/plugins/progress"))
+
+    /** POST /api/plugins/autoupdate — sets per-plugin auto-update mode ("on", "off", or ""). */
+    suspend fun setPluginAutoUpdate(spec: String, value: String): PluginsResponse =
+        pluginOp("autoupdate", spec = spec, value = value)
+
+    /** POST /api/appearance/wallpaper — syncs custom background image / visibility / opacity with Go core. */
+    suspend fun uploadWallpaper(base64Bytes: String) {
+        val body = buildJsonObject { put("data", base64Bytes) }
+        postText("/api/appearance/wallpaper", body.toString())
+    }
+
+    suspend fun setWallpaperShow(show: Int) {
+        val body = buildJsonObject { put("show", show) }
+        postText("/api/appearance/wallpaper", body.toString())
+    }
+
+    suspend fun setWallpaperOff(off: Boolean) {
+        val body = buildJsonObject { put("off", off) }
+        postText("/api/appearance/wallpaper", body.toString())
+    }
+
+    suspend fun removeWallpaper() {
+        val body = buildJsonObject { put("remove", true) }
+        postText("/api/appearance/wallpaper", body.toString())
     }
 
     /** GET /api/plugins/github — community repositories tagged `magpie-plugin` on GitHub. */

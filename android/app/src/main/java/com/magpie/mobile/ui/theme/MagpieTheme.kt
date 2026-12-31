@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +36,7 @@ import com.magpie.mobile.core.ThemeMode
 data class MagpieColors(
     val isDark: Boolean,
     val bg: Color,
+    val canvas: Color = bg,
     val sheet: Color,
     val card: Color,
     val card2: Color,
@@ -55,6 +57,10 @@ data class MagpieColors(
     val accent: Color,
     val accentSoft: Color,
     val accentFg: Color,
+    val mark: Color = fg,
+    val markFill: Color = navIndicator,
+    val hasCustomAccent: Boolean = false,
+    val hasWallpaper: Boolean = false,
     val quotaFill: Color,
     val quotaHatch: Color,
     val quotaTrack: Color,
@@ -66,7 +72,11 @@ data class MagpieColors(
     val amberSoft: Color,
     val chartBar: Color,
     val chartBarTop: Color,
-)
+) {
+    /** Primary CTA surface: monochrome crisp ink by default, harmonizes with user accent when customized. */
+    val primaryBtn: Color get() = if (hasCustomAccent) accent else ink
+    val onPrimaryBtn: Color get() = if (hasCustomAccent) accentFg else onInk
+}
 
 // T3 Code Mobile + Orca Mobile light palette:
 // Soft cool-neutral canvas (#F5F5F7), pure white rounded surfaces (#FFFFFF),
@@ -216,6 +226,9 @@ private object CrispNoIndication : IndicationNodeFactory {
 @Composable
 fun MagpieMobileTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    accentHex: String = "",
+    hasWallpaper: Boolean = false,
+    wallpaperShow: Int = MagpieAccentEngine.WALLPAPER_SHOW_DEFAULT,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -223,7 +236,14 @@ fun MagpieMobileTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val colors = if (dark) DarkMagpieColors else LightMagpieColors
+    val colors = remember(dark, accentHex, hasWallpaper, wallpaperShow) {
+        MagpieAccentEngine.buildColors(
+            dark = dark,
+            accentHex = accentHex,
+            hasWallpaper = hasWallpaper,
+            wallpaperShow = wallpaperShow,
+        )
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

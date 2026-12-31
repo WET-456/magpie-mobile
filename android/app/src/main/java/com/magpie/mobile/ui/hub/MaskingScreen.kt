@@ -127,7 +127,7 @@ fun MaskingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = "隐私脱敏",
@@ -250,7 +250,7 @@ fun MaskingScreen(
                             },
                             enabled = gatewayReady && !previewBusy && previewInput.isNotBlank(),
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(if (previewBusy) "测试中…" else "预览脱敏结果", fontSize = 13.5.sp)

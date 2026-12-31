@@ -401,7 +401,7 @@ fun ProviderModelsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.bg),
+                .background(c.canvas),
         ) {
             ScreenHeader(
                 title = "模型设置",
@@ -436,7 +436,7 @@ fun ProviderModelsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg),
+            .background(c.canvas),
     ) {
         ScreenHeader(
             title = p.label,
@@ -1024,7 +1024,7 @@ fun ProviderModelsScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = c.card,
+            containerColor = c.sheet,
             title = { Text("移除「${p.label}」？", color = c.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
@@ -1855,7 +1855,7 @@ private fun SingleModelSettingsSheet(
                     },
                     enabled = !busy,
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1.45f)
@@ -2407,7 +2407,7 @@ private fun ProviderAdvancedTabBody(
             },
             enabled = !busy,
             shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
+            colors = ButtonDefaults.buttonColors(containerColor = c.primaryBtn, contentColor = c.onPrimaryBtn),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
@@ -2455,7 +2455,7 @@ private fun AddCustomModelsDialog(
     var input by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.card,
+        containerColor = c.sheet,
         title = { Text("手动添加模型 ID", color = c.fg, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
