@@ -85,6 +85,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.magpie.mobile.core.AndroidBrowserBridge
+import com.magpie.mobile.core.CdpWebViewHandle
+import com.magpie.mobile.core.DesktopBrowserBrand
+import com.magpie.mobile.core.StructuredCookie
 import com.magpie.mobile.ui.components.DotKind
 import com.magpie.mobile.ui.components.StatusDot
 import com.magpie.mobile.ui.components.copyToClipboard
@@ -95,11 +99,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class AuthBrowserMode {
-    /** OAuth / device-code / loopback / server-polling plugins (ZCode, WorkBuddy, Cursor, Kiro, Devin, etc.). */
-    OAUTH_AUTO,
+    /** Track A: plugin launched our virtual Edge/Chrome browser via `--remote-debugging-port` (CDP bridged). */
+    PLUGIN_CDP,
 
-    /** Web cookie or localStorage token plugins (Baidu DuMate, Qwen Token Plan Cookie, Gemini Web, StepFun, etc.). */
-    CREDENTIAL_AUTO_CAPTURE,
+    /** Track B: app opened the built-in browser for a plugin that doesn't launch one itself (OAuth or Cookie capture). */
+    APP_MANAGED,
 }
 
 /** Result of submitting or polling a captured browser credential / OAuth session. */
@@ -124,7 +128,9 @@ data class CredentialSubmitResult(
 fun DesktopAuthBrowserDialog(
     url: String,
     title: String = "桌面 UA 授权登录",
-    mode: AuthBrowserMode = AuthBrowserMode.OAUTH_AUTO,
+    mode: AuthBrowserMode = AuthBrowserMode.APP_MANAGED,
+    browserBrand: DesktopBrowserBrand = DesktopBrowserBrand.EDGE,
+    cdpBridge: AndroidBrowserBridge? = null,
     autoDetectEnabled: Boolean = true,
     profile: PluginWebLoginProfile? = null,
     oauthStatusText: String = "",
@@ -132,14 +138,13 @@ fun DesktopAuthBrowserDialog(
     onFastPollNeeded: (() -> Unit)? = null,
     onCallbackCaptured: ((String) -> Unit)? = null,
     /**
-     * For [AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE]: validates and submits the captured credential
-     * directly to Magpie Go/Bun. Returning `ok = true` triggers automatic completion & closes the browser.
+     * In [AuthBrowserMode.APP_MANAGED] for Cookie/Token plugins: validates and submits the captured
+     * credential directly to Magpie Go/Bun. Returning `ok = true` completes login & closes the browser.
      */
     onAutoValidateCredential: (suspend (String) -> CredentialSubmitResult)? = null,
     /**
-     * Optional manual fallback action for [AuthBrowserMode.OAUTH_AUTO] (e.g. plugins that land directly
-     * on a portal homepage without a visible "Authorized" banner): receives `(currentUrl, sampledCredential)`
-     * and returns whether login succeeded or a user-facing hint/error message.
+     * In [AuthBrowserMode.APP_MANAGED] for OAuth/Callback plugins: manual fallback invoked when the user
+     * taps「手动获取」after landing on a portal homepage without a visible completion prompt.
      */
     onManualCaptureAction: (suspend (currentUrl: String, sampledCredential: String) -> CredentialSubmitResult)? = null,
     onCredentialAccepted: ((String) -> Unit)? = null,
@@ -149,11 +154,13 @@ fun DesktopAuthBrowserDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val desktopUaString = remember(context) { buildDesktopChromeUa(context) }
+    val desktopUaString = remember(context, browserBrand) { buildDesktopChromeUa(context, browserBrand) }
+    val isCredentialCapture = mode == AuthBrowserMode.APP_MANAGED && onAutoValidateCredential != null
 
     var desktopUa by remember { mutableStateOf(true) }
     var wideViewport by remember(profile) { mutableStateOf(profile?.preferWideDesktop == true) }
     var currentUrl by remember(url) { mutableStateOf(url) }
+    var currentTitle by remember(title) { mutableStateOf(title) }
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var callbackReceivedHint by remember(url) { mutableStateOf(false) }
@@ -164,16 +171,12 @@ fun DesktopAuthBrowserDialog(
     var manualSaving by remember { mutableStateOf(false) }
     var manualFeedback by remember(url) { mutableStateOf<String?>(null) }
 
-    fun collectMergedCookies(): String {
-        val cm = CookieManager.getInstance()
-        cm.flush()
-        val urls = buildList {
-            profile?.cookieDomains?.forEach { add(it) }
-            if (url.startsWith("http://") || url.startsWith("https://")) add(url)
-            if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) add(currentUrl)
-        }.distinct()
-        return WebCredentialHelper.mergeCookieStrings(urls.map { cm.getCookie(it) })
-    }
+    fun collectMergedCookies(): String =
+        AndroidBrowserBridge.collectAndroidCookies(
+            initialUrl = url,
+            currentUrl = currentUrl,
+            extraUrls = profile?.cookieDomains.orEmpty(),
+        ).joinToString("; ") { "${it.name}=${it.value}" }
 
     suspend fun sampleCredential(): String {
         val storageKeys = profile?.localStorageKeys.orEmpty()
@@ -198,9 +201,9 @@ fun DesktopAuthBrowserDialog(
         )
     }
 
-    // YunX-style automatic polling for Cookie/Token plugins
+    // Track B automatic polling for Cookie/Token plugins (Track A PLUGIN_CDP is polled directly by the plugin)
     rememberWebLoginAutoDetect(
-        enabled = autoDetectEnabled && mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && onAutoValidateCredential != null,
+        enabled = autoDetectEnabled && isCredentialCapture,
         sampleCredential = { sampleCredential() },
         isPlausible = { candidate ->
             if (profile?.localStorageKeys?.isNotEmpty() == true && !candidate.contains('=')) {
@@ -226,6 +229,37 @@ fun DesktopAuthBrowserDialog(
         },
         requiredStableSamples = 2,
     )
+
+    DisposableEffect(cdpBridge) {
+        val bridge = cdpBridge
+        val handle = if (bridge != null) {
+            object : CdpWebViewHandle {
+                override fun currentUrl(): String = currentUrl
+                override fun currentTitle(): String = currentTitle
+                override suspend fun collectCookies(extraUrls: List<String>): List<StructuredCookie> =
+                    AndroidBrowserBridge.collectAndroidCookies(
+                        initialUrl = url,
+                        currentUrl = currentUrl,
+                        extraUrls = extraUrls,
+                    )
+
+                override suspend fun evaluateJsRaw(expression: String): String {
+                    val wv = webViewRef ?: return """{"t":"undefined"}"""
+                    return withContext(Dispatchers.Main) {
+                        wv.evaluateJsEncoded(AndroidBrowserBridge.buildCdpEvalWrapperJs(expression))
+                    }.ifBlank { """{"t":"undefined"}""" }
+                }
+
+                override suspend fun navigate(url: String) {
+                    val wv = webViewRef ?: return
+                    withContext(Dispatchers.Main) { wv.loadUrl(url) }
+                }
+            }.also { bridge.attachWebView(it) }
+        } else null
+        onDispose {
+            if (bridge != null && handle != null) bridge.detachWebView(handle)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -347,7 +381,7 @@ fun DesktopAuthBrowserDialog(
                                         webViewRef?.let { wv ->
                                             val nextUa = if (desktopUa) desktopUaString else WebSettings.getDefaultUserAgent(context)
                                             wv.settings.userAgentString = nextUa
-                                            wv.settings.alignClientHintsWith(nextUa)
+                                            wv.settings.alignClientHintsWith(nextUa, browserBrand)
                                             wv.reload()
                                         }
                                     },
@@ -364,7 +398,7 @@ fun DesktopAuthBrowserDialog(
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
-                                        text = if (desktopUa) "桌面UA" else "手机UA",
+                                        text = if (desktopUa) browserBrand.label else "手机UA",
                                         color = if (desktopUa) c.accent else c.fg2,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
@@ -558,7 +592,8 @@ fun DesktopAuthBrowserDialog(
                                         Text(
                                             text = oauthStatusText.ifBlank {
                                                 when {
-                                                    mode == AuthBrowserMode.OAUTH_AUTO -> "自动监测中，进主页可点右侧获取"
+                                                    mode == AuthBrowserMode.PLUGIN_CDP -> "插件正通过虚拟 ${browserBrand.label} 自动抓态"
+                                                    !isCredentialCapture -> "自动监测中，进主页可点右侧获取"
                                                     autoDetectEnabled -> "自动抓态中，也可点右侧手动获取"
                                                     else -> "完成登录后点右侧「获取登录态」"
                                                 }
@@ -579,40 +614,48 @@ fun DesktopAuthBrowserDialog(
                                         scope.launch {
                                             manualSaving = true
                                             manualFeedback = null
-                                            val cred = sampleCredential()
-                                            if (mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
-                                                if (cred.isBlank()) {
-                                                    manualFeedback = "暂未检测到页面登录态，请先完成登录进入主页后再点「获取登录态」"
-                                                } else if (onAutoValidateCredential != null) {
-                                                    val res = runCatching { onAutoValidateCredential(cred) }
-                                                        .getOrElse { CredentialSubmitResult(false, it.message ?: "提交失败") }
-                                                    if (res.ok) {
-                                                        Toast.makeText(context, res.message.ifBlank { "登录态已获取并保存" }, Toast.LENGTH_SHORT).show()
-                                                        onCredentialAccepted?.invoke(cred)
-                                                        onDismiss()
-                                                    } else {
-                                                        manualFeedback = res.message.ifBlank { "凭证尚未通过校验，请确认已完成登录并进入主页后重试" }
-                                                    }
+                                            if (mode == AuthBrowserMode.PLUGIN_CDP) {
+                                                // Track A: flush CookieManager so the plugin's CDP poll sees fresh cookies immediately
+                                                val count = AndroidBrowserBridge.collectAndroidCookies(url, currentUrl).size
+                                                manualFeedback = if (count > 0) {
+                                                    "已刷新登录态（$count 项 Cookie），等待插件自动读取…"
                                                 } else {
-                                                    copyToClipboard(context, "Login Credential", cred, "已复制登录态 Cookie")
+                                                    "暂未检测到页面 Cookie，请先完成登录进入主页"
                                                 }
                                             } else {
-                                                onFastPollNeeded?.invoke()
-                                                if (onManualCaptureAction != null) {
-                                                    val res = runCatching { onManualCaptureAction(currentUrl, cred) }
-                                                        .getOrElse { CredentialSubmitResult(false, it.message ?: "手动获取失败") }
-                                                    if (res.ok) {
-                                                        Toast.makeText(context, res.message.ifBlank { "已获取登录态并完成授权" }, Toast.LENGTH_SHORT).show()
-                                                        onCredentialAccepted?.invoke(cred)
-                                                        onDismiss()
-                                                    } else if (res.message.isNotBlank()) {
-                                                        manualFeedback = res.message
+                                                val cred = sampleCredential()
+                                                if (isCredentialCapture) {
+                                                    if (cred.isBlank()) {
+                                                        manualFeedback = "暂未检测到页面登录态，请先完成登录进入主页后再点「获取登录态」"
+                                                    } else {
+                                                        val res = runCatching { onAutoValidateCredential!!(cred) }
+                                                            .getOrElse { CredentialSubmitResult(false, it.message ?: "提交失败") }
+                                                        if (res.ok) {
+                                                            Toast.makeText(context, res.message.ifBlank { "登录态已获取并保存" }, Toast.LENGTH_SHORT).show()
+                                                            onCredentialAccepted?.invoke(cred)
+                                                            onDismiss()
+                                                        } else {
+                                                            manualFeedback = res.message.ifBlank { "凭证尚未通过校验，请确认已完成登录并进入主页后重试" }
+                                                        }
                                                     }
-                                                } else if (cred.isNotBlank()) {
-                                                    copyToClipboard(context, "Login Credential", cred, "已复制当前页面登录态 Cookie")
-                                                    manualFeedback = "已复制当前页面 Cookie（含 HttpOnly）到剪贴板"
                                                 } else {
-                                                    manualFeedback = "暂未检测到可用登录态，请先在页面完成登录"
+                                                    onFastPollNeeded?.invoke()
+                                                    if (onManualCaptureAction != null) {
+                                                        val res = runCatching { onManualCaptureAction(currentUrl, cred) }
+                                                            .getOrElse { CredentialSubmitResult(false, it.message ?: "手动获取失败") }
+                                                        if (res.ok) {
+                                                            Toast.makeText(context, res.message.ifBlank { "已获取登录态并完成授权" }, Toast.LENGTH_SHORT).show()
+                                                            onCredentialAccepted?.invoke(cred)
+                                                            onDismiss()
+                                                        } else if (res.message.isNotBlank()) {
+                                                            manualFeedback = res.message
+                                                        }
+                                                    } else if (cred.isNotBlank()) {
+                                                        copyToClipboard(context, "Login Credential", cred, "已复制当前页面登录态 Cookie")
+                                                        manualFeedback = "已复制当前页面 Cookie（含 HttpOnly）到剪贴板"
+                                                    } else {
+                                                        manualFeedback = "暂未检测到可用登录态，请先在页面完成登录"
+                                                    }
                                                 }
                                             }
                                             manualSaving = false
@@ -627,7 +670,8 @@ fun DesktopAuthBrowserDialog(
                                     Text(
                                         text = when {
                                             manualSaving -> "获取中"
-                                            mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE -> "获取登录态"
+                                            mode == AuthBrowserMode.PLUGIN_CDP -> "刷新抓态"
+                                            isCredentialCapture -> "获取登录态"
                                             else -> "手动获取"
                                         },
                                         fontSize = 12.sp,
@@ -658,7 +702,7 @@ fun DesktopAuthBrowserDialog(
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
                                     userAgentString = desktopUaString
-                                    alignClientHintsWith(desktopUaString)
+                                    alignClientHintsWith(desktopUaString, browserBrand)
                                     suppressRequestedWithHeader()
                                     // Responsive desktop fit by default; wide-zoom mode when toggled on
                                     useWideViewPort = wideViewport
@@ -683,6 +727,10 @@ fun DesktopAuthBrowserDialog(
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         progress = newProgress
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, pageTitle: String?) {
+                                        if (!pageTitle.isNullOrBlank()) currentTitle = pageTitle
                                     }
 
                                     // Load window.open / target="_blank" OAuth popups in the same WebView

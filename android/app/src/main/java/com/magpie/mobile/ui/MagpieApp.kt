@@ -1,6 +1,7 @@
 package com.magpie.mobile.ui
 
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -67,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +80,8 @@ import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.PreloadState
 import com.magpie.mobile.data.PluginPageItem
 import com.magpie.mobile.ui.agents.AgentsScreen
+import com.magpie.mobile.ui.auth.AuthBrowserMode
+import com.magpie.mobile.ui.auth.DesktopAuthBrowserDialog
 import com.magpie.mobile.ui.components.QrCodeDialog
 import com.magpie.mobile.ui.hub.AppUpdateDialog
 import com.magpie.mobile.ui.hub.GatewayLanScreen
@@ -130,6 +134,17 @@ fun MagpieApp(
     val status by app.daemon.status.collectAsState()
     val preloadState by app.preloader.state.collectAsState()
     val updateState by app.updates.state.collectAsState()
+    val cdpSession by app.browserBridge.activeSession.collectAsState()
+    val bridgeNotice by app.browserBridge.lastNotice.collectAsState()
+    val context = LocalContext.current
+
+    LaunchedEffect(bridgeNotice) {
+        val msg = bridgeNotice
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            app.browserBridge.consumeNotice()
+        }
+    }
 
     var currentTab by remember { mutableStateOf(MainTab.AGENTS) }
     var subPage by remember { mutableStateOf<SubPage?>(null) }
@@ -451,6 +466,18 @@ fun MagpieApp(
                 release = offerRelease,
                 downloadState = updateState.appDownload,
                 onDismiss = { showAppUpdateDialog = false },
+            )
+        }
+
+        cdpSession?.let { session ->
+            DesktopAuthBrowserDialog(
+                url = session.url,
+                title = session.title,
+                mode = if (session.openOnly) AuthBrowserMode.APP_MANAGED else AuthBrowserMode.PLUGIN_CDP,
+                browserBrand = session.brand,
+                cdpBridge = app.browserBridge,
+                autoDetectEnabled = false,
+                onDismiss = { app.browserBridge.notifyUserClosed(session.sessionId) },
             )
         }
     }

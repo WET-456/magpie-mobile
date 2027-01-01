@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,8 @@ fun UnifiedSignInSheet(
     val c = MagpieTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val desktopBrowserBrand by app.prefs.desktopBrowserBrand.collectAsState()
+    val activeCdpSession by app.browserBridge.activeSession.collectAsState()
 
     var availableSubs by remember(target) {
         mutableStateOf(
@@ -139,12 +142,18 @@ fun UnifiedSignInSheet(
     var keyOrCookieInput by remember { mutableStateOf("") }
     var callbackInput by remember { mutableStateOf("") }
 
-    // YunX-style Desktop-UA in-app auth browser state
+    // Track B (App-driven) built-in browser state; never overlaps Track A (Plugin-driven CDP)
     var browserUrl by remember { mutableStateOf<String?>(null) }
-    var browserMode by remember { mutableStateOf(AuthBrowserMode.OAUTH_AUTO) }
+    var browserCapturesCredential by remember { mutableStateOf(false) }
     var fastPollTick by remember { mutableIntStateOf(0) }
     var customBrowserInput by remember { mutableStateOf("") }
     var submittingCredential by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeCdpSession?.sessionId) {
+        if (activeCdpSession != null) {
+            browserUrl = null
+        }
+    }
 
     val webLoginProfile = remember(chosenSub, activePrompt, signInState?.url, signInState?.instructions) {
         val sub = chosenSub
@@ -324,8 +333,8 @@ fun UnifiedSignInSheet(
         }
     }
 
-    // Poll OAuth / device-code session (faster while in-app Desktop-UA browser is open or after callback!)
-    LaunchedEffect(signInState?.id, signInState?.state, browserUrl, fastPollTick) {
+    // Poll OAuth / device-code session (faster while in-app Desktop-UA browser or CDP session is open)
+    LaunchedEffect(signInState?.id, signInState?.state, browserUrl, activeCdpSession?.sessionId, fastPollTick) {
         val st = signInState ?: return@LaunchedEffect
         if (st.id.isBlank() || st.state == "done" || st.state == "failed" || st.state == "canceled") return@LaunchedEffect
         var burstLeft = if (fastPollTick > 0) 15 else 0
@@ -335,7 +344,7 @@ fun UnifiedSignInSheet(
                     burstLeft--
                     450L
                 }
-                browserUrl != null -> 1_200L
+                browserUrl != null || activeCdpSession != null -> 1_200L
                 else -> 2_000L
             }
             delay(waitMs)
@@ -344,12 +353,13 @@ fun UnifiedSignInSheet(
             if (polled.state == "done") {
                 Toast.makeText(context, "登录成功：${polled.user.ifBlank { displayName }}", Toast.LENGTH_SHORT).show()
                 browserUrl = null
+                activeCdpSession?.let { app.browserBridge.notifyUserClosed(it.sessionId) }
                 onDone()
                 break
             }
             if (polled.state == "failed" || polled.state == "canceled") {
-                // While credential capture browser is open & retrying one-shot pasteCode sessions, let the retry flow handle it.
-                if (submittingCredential || (browserUrl != null && browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE)) {
+                // While Track B credential capture browser is open & retrying one-shot pasteCode sessions, let the retry flow handle it.
+                if (submittingCredential || (browserUrl != null && browserCapturesCredential)) {
                     break
                 }
                 if (polled.error.isNotBlank()) errorMsg = polled.error
@@ -420,38 +430,14 @@ fun UnifiedSignInSheet(
             }
 
             if (!errorMsg.isNullOrBlank()) {
-                val errText = errorMsg.orEmpty()
-                val isDesktopCdpFailure = errText.contains("Chromium", ignoreCase = true) ||
-                    errText.contains("remote-debugging-port", ignoreCase = true) ||
-                    errText.contains("受控浏览器")
-                val fallbackManualMethod = if (isDesktopCdpFailure && chosenSub != null) {
-                    MobileSignInFilter.filterMethods(chosenSub!!.methods).firstOrNull { (idx, m) ->
-                        idx != pickedMethod && PluginWebLoginCatalog.looksLikeWebCredentialPrompt(m.type, m.label)
-                    }
-                } else null
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.redSoft)
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(errText, color = c.red, fontSize = 12.5.sp)
-                    if (fallbackManualMethod != null && chosenSub != null) {
-                        val sub = chosenSub!!
-                        MagpieActionButton(
-                            label = "改用内置桌面浏览器登录（${fallbackManualMethod.method.label.ifBlank { "Cookie 模式" }}）",
-                            icon = Icons.Outlined.DesktopWindows,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                pickedMethod = fallbackManualMethod.originalIndex
-                                signInState = null
-                                errorMsg = null
-                                advancePluginMethod(sub, fallbackManualMethod.originalIndex, emptyMap())
-                            },
-                        )
-                    }
+                    Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp)
                 }
             }
 
@@ -616,23 +602,26 @@ fun UnifiedSignInSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (PluginWebLoginCatalog.looksLikeWebCredentialPrompt(p.key, p.message) || webLoginProfile != null) {
-                        OutlinedTextField(
-                            value = customBrowserInput,
-                            onValueChange = { customBrowserInput = it },
-                            placeholder = { Text("登录网址（留空则使用官方默认地址）", fontSize = 12.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (webLoginProfile == null) {
+                            OutlinedTextField(
+                                value = customBrowserInput,
+                                onValueChange = { customBrowserInput = it },
+                                placeholder = { Text("输入登录网址以使用内置浏览器提取", fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         MagpieActionButton(
-                            label = "桌面 UA 浏览器登录（自动获取并提交）",
+                            label = "使用内置 ${desktopBrowserBrand.label} 浏览器登录（自动 / 手动获取）",
                             icon = Icons.Outlined.DesktopWindows,
                             enabled = !busy && (customBrowserInput.isNotBlank() || webLoginProfile != null),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                val raw = customBrowserInput.trim().ifBlank { webLoginProfile?.loginUrl.orEmpty() }
+                                val raw = webLoginProfile?.loginUrl?.ifBlank { customBrowserInput.trim() }
+                                    ?: customBrowserInput.trim()
                                 if (raw.isNotBlank()) {
-                                    browserMode = AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
+                                    browserCapturesCredential = true
                                     browserUrl = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
                                 }
                             },
@@ -659,11 +648,15 @@ fun UnifiedSignInSheet(
                 }
             }
 
-            // Step 3: API Key / Cookie input (with YunX-style Desktop-UA Cookie extractor)
+            // Step 3: API Key / Cookie input (show browser helper only for web-credential methods)
             if (activeSub != null && askKeyMode) {
                 val methodMeta = activeSub.methods.getOrNull(pickedMethod)
+                val showBrowserHelper = webLoginProfile != null || PluginWebLoginCatalog.looksLikeWebCredentialPrompt(
+                    key = methodMeta?.type.orEmpty(),
+                    message = "${methodMeta?.label.orEmpty()} ${methodMeta?.placeholder.orEmpty()}",
+                )
                 Text(
-                    text = methodMeta?.label?.ifBlank { "粘贴 Token 或登录 Cookie" } ?: "粘贴 Token 或登录 Cookie",
+                    text = methodMeta?.label?.ifBlank { "粘贴密钥或登录凭证" } ?: "粘贴密钥或登录凭证",
                     color = c.fg2,
                     fontSize = 13.5.sp,
                 )
@@ -674,29 +667,34 @@ fun UnifiedSignInSheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = customBrowserInput,
-                    onValueChange = { customBrowserInput = it },
-                    placeholder = { Text("可选：输入登录网址，用桌面 UA 浏览器提取 Cookie", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            val raw = customBrowserInput.trim().ifBlank { webLoginProfile?.loginUrl.orEmpty() }
-                            val urlToOpen = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-                            browserMode = AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
-                            browserUrl = urlToOpen
-                        },
-                        enabled = customBrowserInput.isNotBlank() || webLoginProfile != null,
+                if (showBrowserHelper && webLoginProfile == null) {
+                    OutlinedTextField(
+                        value = customBrowserInput,
+                        onValueChange = { customBrowserInput = it },
+                        placeholder = { Text("可选：输入登录网址，用内置浏览器提取 Cookie", fontSize = 12.sp) },
+                        singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("桌面自动取态", fontSize = 12.5.sp)
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (showBrowserHelper) {
+                        OutlinedButton(
+                            onClick = {
+                                val raw = webLoginProfile?.loginUrl?.ifBlank { customBrowserInput.trim() }
+                                    ?: customBrowserInput.trim()
+                                val urlToOpen = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+                                browserCapturesCredential = true
+                                browserUrl = urlToOpen
+                            },
+                            enabled = customBrowserInput.isNotBlank() || webLoginProfile != null,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("内置浏览器取态", fontSize = 12.5.sp)
+                        }
                     }
                     MagpieActionButton(
                         label = "确认提交",
@@ -773,6 +771,15 @@ fun UnifiedSignInSheet(
                             }
                         }
 
+                        val browserTrack = PluginWebLoginCatalog.resolveBrowserTrack(
+                            opened = st.opened,
+                            pasteCode = st.pasteCode,
+                            pasteCallback = st.pasteCallback,
+                            pasteKey = st.pasteKey,
+                            url = st.url,
+                            deviceCode = st.code,
+                            hasActiveCdpSession = activeCdpSession != null,
+                        )
                         val pickedMethodLabel = chosenSub?.methods?.getOrNull(pickedMethod)?.label.orEmpty()
                         val signInCapturesCredential = PluginWebLoginCatalog.shouldUseCredentialCapture(
                             pasteCode = st.pasteCode,
@@ -783,64 +790,104 @@ fun UnifiedSignInSheet(
                         val effectiveBrowserUrl = st.url.ifBlank {
                             if (signInCapturesCredential) webLoginProfile?.loginUrl.orEmpty() else ""
                         }
-                        if (effectiveBrowserUrl.isNotBlank()) {
-                            MagpieActionButton(
-                                label = if (signInCapturesCredential) {
-                                    "使用内置桌面 UA 浏览器登录（自动 / 手动获取）"
-                                } else {
-                                    "使用内置桌面 UA 浏览器登录"
-                                },
-                                icon = Icons.Outlined.DesktopWindows,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    browserMode = if (signInCapturesCredential) {
-                                        AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
-                                    } else {
-                                        AuthBrowserMode.OAUTH_AUTO
-                                    }
-                                    browserUrl = effectiveBrowserUrl
-                                },
-                            )
-                            OutlinedButton(
-                                onClick = { openExternalAuthBrowser(context, effectiveBrowserUrl) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
+
+                        if (browserTrack == SignInBrowserTrack.PLUGIN_DRIVEN) {
+                            // Track A: Plugin itself launches our virtual Edge/Chrome browser via CDP
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.card)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("改用系统浏览器（如 Google 账号登录）", fontSize = 12.5.sp)
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = if (activeCdpSession != null) {
+                                        "已由插件拉起虚拟 ${desktopBrowserBrand.label}，请在浏览器中完成登录…"
+                                    } else {
+                                        "正在等待插件自动拉起虚拟 ${desktopBrowserBrand.label}…"
+                                    },
+                                    color = c.fg2,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        } else {
+                            // Track B: Plugin does not launch a browser -> App opens built-in browser / manual paste
+                            if (effectiveBrowserUrl.isNotBlank()) {
+                                MagpieActionButton(
+                                    label = if (signInCapturesCredential) {
+                                        "使用内置 ${desktopBrowserBrand.label} 登录（自动 / 手动获取）"
+                                    } else {
+                                        "使用内置 ${desktopBrowserBrand.label} 浏览器登录"
+                                    },
+                                    icon = Icons.Outlined.DesktopWindows,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        browserCapturesCredential = signInCapturesCredential
+                                        browserUrl = effectiveBrowserUrl
+                                    },
+                                )
+                                OutlinedButton(
+                                    onClick = { openExternalAuthBrowser(context, effectiveBrowserUrl) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("改用系统浏览器", fontSize = 12.5.sp)
+                                }
+                            }
+
+                            if (st.pasteCallback || st.pasteCode || st.pasteKey) {
+                                OutlinedTextField(
+                                    value = callbackInput,
+                                    onValueChange = { callbackInput = it },
+                                    placeholder = { Text("手动粘贴回调 URL、授权码或 Cookie…", fontSize = 12.5.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                MagpieActionButton(
+                                    label = "提交授权结果",
+                                    enabled = callbackInput.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { app.api.submitSignInCallback(st.id, callbackInput.trim()) }
+                                                .onSuccess {
+                                                    callbackInput = ""
+                                                    Toast.makeText(context, "已提交授权凭证", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { errorMsg = it.message ?: "提交失败" }
+                                        }
+                                    },
+                                )
                             }
                         }
 
-                        if (st.pasteCallback || st.pasteCode || st.pasteKey) {
-                            OutlinedTextField(
-                                value = callbackInput,
-                                onValueChange = { callbackInput = it },
-                                placeholder = { Text("粘贴回调 URL、授权码或提取到的 Cookie…", fontSize = 12.5.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            MagpieActionButton(
-                                label = "提交授权结果",
-                                enabled = callbackInput.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    scope.launch {
-                                        runCatching { app.api.submitSignInCallback(st.id, callbackInput.trim()) }
-                                            .onSuccess {
-                                                callbackInput = ""
-                                                Toast.makeText(context, "已提交授权凭证", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { errorMsg = it.message ?: "提交失败" }
-                                    }
-                                },
-                            )
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (browserTrack == SignInBrowserTrack.PLUGIN_DRIVEN && activeCdpSession == null && effectiveBrowserUrl.isNotBlank()) {
+                                Arrangement.SpaceBetween
+                            } else {
+                                Arrangement.End
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (browserTrack == SignInBrowserTrack.PLUGIN_DRIVEN && activeCdpSession == null && effectiveBrowserUrl.isNotBlank()) {
+                                TextButton(onClick = {
+                                    browserCapturesCredential = signInCapturesCredential
+                                    browserUrl = effectiveBrowserUrl
+                                }) {
+                                    Text("未弹出？手动打开", color = c.accent, fontSize = 12.5.sp)
+                                }
+                            }
                             TextButton(onClick = {
                                 scope.launch {
+                                    activeCdpSession?.let { app.browserBridge.notifyUserClosed(it.sessionId) }
                                     runCatching { app.api.cancelSignIn(st.id) }
                                     onDismiss()
                                 }
@@ -962,7 +1009,7 @@ fun UnifiedSignInSheet(
         }
     }
 
-    // YunX-grade in-app Desktop-UA Auth Browser overlay
+    // Track B (App-driven) in-app Desktop-UA Auth Browser overlay
     browserUrl?.let { targetUrl ->
         val currentPrompt = activePrompt
         val hasStrictAuthProfile = webLoginProfile != null && (
@@ -973,13 +1020,14 @@ fun UnifiedSignInSheet(
         DesktopAuthBrowserDialog(
             url = targetUrl,
             title = displayName,
-            mode = browserMode,
+            mode = AuthBrowserMode.APP_MANAGED,
+            browserBrand = desktopBrowserBrand,
             autoDetectEnabled = currentPrompt != null || hasStrictAuthProfile ||
-                (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && signInState?.pasteCode == true),
+                (browserCapturesCredential && signInState?.pasteCode == true),
             profile = webLoginProfile,
             oauthStatusText = when {
                 signInState?.state == "done" -> "授权成功！"
-                browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE -> ""
+                browserCapturesCredential -> ""
                 signInState?.state == "waiting" -> "自动监测中，进主页可点右侧手动获取"
                 else -> ""
             },
@@ -995,7 +1043,7 @@ fun UnifiedSignInSheet(
                 }
                 callbackInput = cbUrl
             },
-            onAutoValidateCredential = if (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
+            onAutoValidateCredential = if (browserCapturesCredential) {
                 { credential -> submitCapturedCredential(credential) }
             } else null,
             onManualCaptureAction = { curUrl, sampledCred ->

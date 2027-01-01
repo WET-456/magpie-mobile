@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 class MagpieDaemonManager(
     private val context: Context,
     private val prefs: MagpiePreferences,
+    private val browserBridge: AndroidBrowserBridge? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -276,6 +277,30 @@ class MagpieDaemonManager(
         env["MAGPIE_BUN_HEAVY_MB"] = budgets.bunHeavyMb.toString()
         env["BUN_CONFIG_DNS_TIME_TO_LIVE_SECONDS"] = "120"
         env["MAGPIE_BUN"] = if (bunEnabled) bunFile.absolutePath else "none"
+
+        // Wire virtual desktop browser (Edge / Chrome / Chromium / Brave) + local CDP bridge so
+        // plugins that probe for a desktop browser automatically open Magpie's in-app WebView.
+        browserBridge?.let { bridge ->
+            val brand = prefs.desktopBrowserBrand.value
+            bridge.syncVirtualBrowserFiles(homeDir, brand)
+            val stubPath = bridge.activeStubFile(brand).absolutePath
+            val binPath = bridge.binDir().absolutePath
+            val curPath = env["PATH"].orEmpty().ifBlank { "/system/bin:/vendor/bin" }
+            env["PATH"] = "$binPath:$curPath"
+            env["MAGPIE_EXTRA_PRELOAD"] = bridge.preloadScriptFile().absolutePath
+            env["MAGPIE_ANDROID_CDP_PROXY"] = bridge.cdpProxyScriptFile().absolutePath
+            env["MAGPIE_ANDROID_BROWSER_BIN"] = binPath
+            env["MAGPIE_ANDROID_BROWSER_BRAND"] = brand.id
+            env["MAGPIE_ANDROID_BROWSER_BRAND_FILE"] = File(bridge.preloadScriptFile().parentFile, "active-brand.txt").absolutePath
+            if (bridge.baseUrl.isNotBlank()) {
+                env["MAGPIE_ANDROID_BROWSER_URL"] = bridge.baseUrl
+                env["MAGPIE_ANDROID_BROWSER_TOKEN"] = bridge.authToken
+            }
+            env["CHROME_PATH"] = stubPath
+            env["PUPPETEER_EXECUTABLE_PATH"] = stubPath
+            env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"] = stubPath
+            env["XINGCHI_BROWSER"] = stubPath
+        }
 
         val caPath = AndroidCaExporter.ensureBundle(context)
         if (!caPath.isNullOrBlank()) {

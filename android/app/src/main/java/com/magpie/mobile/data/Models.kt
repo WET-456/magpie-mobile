@@ -350,6 +350,7 @@ data class SignInState(
     val pasteKey: Boolean = false,
     val keysURL: String = "",
     val instructions: String = "",
+    val opened: Boolean = false,
     val user: String = "",
     val plan: String = "",
     val error: String = "",

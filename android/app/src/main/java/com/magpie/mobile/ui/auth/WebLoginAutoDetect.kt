@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.magpie.mobile.core.DesktopBrowserBrand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -50,29 +51,37 @@ internal fun engineChromeMajor(context: Context): String {
     return detected
 }
 
-/** Builds a Windows Chrome desktop User-Agent aligned to this WebView engine's real Chromium major version. */
-internal fun buildDesktopChromeUa(context: Context): String {
+/** Builds a Windows desktop User-Agent aligned to this WebView engine's real Chromium major version and chosen brand. */
+internal fun buildDesktopChromeUa(
+    context: Context,
+    brand: DesktopBrowserBrand = DesktopBrowserBrand.EDGE,
+): String {
     val major = engineChromeMajor(context)
-    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+    val base = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+    return if (brand == DesktopBrowserBrand.EDGE) "$base Edg/$major.0.0.0" else base
 }
 
 /**
  * Aligns `Sec-CH-UA`, `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, and `navigator.userAgentData` with
- * [userAgent] via `androidx.webkit` `USER_AGENT_METADATA`, preventing login portals from seeing
- * `"Android WebView"` / `"Android"` while UA says Windows Chrome.
+ * [userAgent] and [brand] via `androidx.webkit` `USER_AGENT_METADATA`, preventing login portals
+ * from seeing `"Android WebView"` / `"Android"` while UA says Windows Edge/Chrome.
  */
-internal fun WebSettings.alignClientHintsWith(userAgent: String) {
+internal fun WebSettings.alignClientHintsWith(
+    userAgent: String,
+    brand: DesktopBrowserBrand = DesktopBrowserBrand.EDGE,
+) {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
     runCatching {
         val major = Regex("""Chrome/(\d+)""").find(userAgent)?.groupValues?.getOrNull(1) ?: "136"
         val full = "$major.0.0.0"
-        val brands = listOf(
-            Triple("Google Chrome", major, full),
-            Triple("Chromium", major, full),
-            Triple("Not_A Brand", "24", "24.0.0.0"),
-        ).map { (brand, bMajor, bFull) ->
+        val brandEntries = buildList {
+            if (brand.secChBrand != "Chromium") add(Triple(brand.secChBrand, major, full))
+            add(Triple("Chromium", major, full))
+            add(Triple("Not_A Brand", "24", "24.0.0.0"))
+        }
+        val brands = brandEntries.map { (bName, bMajor, bFull) ->
             UserAgentMetadata.BrandVersion.Builder()
-                .setBrand(brand)
+                .setBrand(bName)
                 .setMajorVersion(bMajor)
                 .setFullVersion(bFull)
                 .build()
@@ -215,6 +224,18 @@ internal fun rememberWebLoginAutoDetect(
  * Known web login & cookie/token extraction profile for Magpie plugins that authenticate via
  * browser cookies or localStorage tokens instead of OAuth loopback/polling.
  */
+/**
+ * Two clean, non-overlapping sign-in browser tracks:
+ * - [PLUGIN_DRIVEN]: the plugin itself launches a desktop browser via our virtual Edge/Chrome CDP bridge
+ *   (e.g. `magpie-dumate-plus`, OfficeAce, Xingchi, Penguin Go).
+ * - [APP_DRIVEN]: the plugin does NOT launch a browser itself; Magpie Mobile opens its built-in
+ *   Desktop-UA browser (auto-capture/poll + always-available manual button) and keeps manual paste.
+ */
+enum class SignInBrowserTrack {
+    PLUGIN_DRIVEN,
+    APP_DRIVEN,
+}
+
 data class PluginWebLoginProfile(
     val loginUrl: String,
     val cookieDomains: List<String> = emptyList(),
@@ -352,6 +373,30 @@ object PluginWebLoginCatalog {
     ): Boolean {
         if (!pasteCode) return false
         return looksLikeWebCredentialPrompt("", "$instructions $methodLabel") || profile != null
+    }
+
+    /**
+     * Classifies a sign-in session into either [SignInBrowserTrack.PLUGIN_DRIVEN] (plugin launches
+     * our virtual desktop browser via CDP) or [SignInBrowserTrack.APP_DRIVEN] (app opens built-in
+     * browser / manual paste). Note that some paste-cookie methods set `opened = true` solely to
+     * suppress desktop auto-open while still requiring `pasteCode`, so paste methods stay [APP_DRIVEN].
+     */
+    fun resolveBrowserTrack(
+        opened: Boolean,
+        pasteCode: Boolean,
+        pasteCallback: Boolean,
+        pasteKey: Boolean,
+        url: String = "",
+        deviceCode: String = "",
+        hasActiveCdpSession: Boolean = false,
+    ): SignInBrowserTrack {
+        if (hasActiveCdpSession) return SignInBrowserTrack.PLUGIN_DRIVEN
+        val wantsManualInput = pasteCode || pasteCallback || pasteKey || deviceCode.isNotBlank()
+        return if (!wantsManualInput && (opened || url.isBlank())) {
+            SignInBrowserTrack.PLUGIN_DRIVEN
+        } else {
+            SignInBrowserTrack.APP_DRIVEN
+        }
     }
 }
 

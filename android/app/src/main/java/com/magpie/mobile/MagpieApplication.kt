@@ -4,6 +4,7 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import com.magpie.mobile.core.AndroidBrowserBridge
 import com.magpie.mobile.core.AppPreloader
 import com.magpie.mobile.core.CatalogSyncCoordinator
 import com.magpie.mobile.core.MagpieDaemonManager
@@ -15,6 +16,8 @@ import com.magpie.mobile.plugins.PluginCatalogStore
 
 class MagpieApplication : Application(), ImageLoaderFactory {
     lateinit var prefs: MagpiePreferences
+        private set
+    lateinit var browserBridge: AndroidBrowserBridge
         private set
     lateinit var daemon: MagpieDaemonManager
         private set
@@ -34,7 +37,8 @@ class MagpieApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         prefs = MagpiePreferences(this)
-        daemon = MagpieDaemonManager(this, prefs)
+        browserBridge = AndroidBrowserBridge(this, prefs).apply { start() }
+        daemon = MagpieDaemonManager(this, prefs, browserBridge)
         api = MagpieApiClient(prefs, daemon)
         catalogSync = CatalogSyncCoordinator(this)
         pluginCatalog = PluginCatalogStore(uiCache, prefs)

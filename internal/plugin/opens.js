@@ -346,4 +346,12 @@ if (!globalThis[Symbol.for("magpie.opens")]) {
       return run.call(this, a, b)
     }
   }
+  const extraPreload = String(process.env.MAGPIE_EXTRA_PRELOAD ?? "").trim()
+  if (extraPreload) {
+    try {
+      await import(extraPreload)
+    } catch (e) {
+      process.stderr.write(`plugin host: extra preload failed: ${e?.message ?? e}\n`)
+    }
+  }
 }

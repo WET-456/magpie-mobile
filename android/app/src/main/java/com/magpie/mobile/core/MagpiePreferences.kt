@@ -18,6 +18,12 @@ class MagpiePreferences(context: Context) {
     private val _accentHex = MutableStateFlow(sp.getString(KEY_ACCENT_HEX, "") ?: "")
     val accentHex: StateFlow<String> = _accentHex.asStateFlow()
 
+    // Virtual desktop browser identity exposed to plugins & built-in WebView UA / Client Hints.
+    private val _desktopBrowserBrand = MutableStateFlow(
+        DesktopBrowserBrand.fromId(sp.getString(KEY_DESKTOP_BROWSER_BRAND, DesktopBrowserBrand.EDGE.id)),
+    )
+    val desktopBrowserBrand: StateFlow<DesktopBrowserBrand> = _desktopBrowserBrand.asStateFlow()
+
     // Automatic update preferences (App GitHub Releases + Magpie Plugins).
     private val _autoCheckAppUpdate = MutableStateFlow(sp.getBoolean(KEY_AUTO_CHECK_APP_UPDATE, true))
     val autoCheckAppUpdate: StateFlow<Boolean> = _autoCheckAppUpdate.asStateFlow()
@@ -147,6 +153,11 @@ class MagpiePreferences(context: Context) {
             sp.edit().putString(KEY_SKIPPED_APP_VERSION, value.trim()).apply()
         }
 
+    fun setDesktopBrowserBrand(brand: DesktopBrowserBrand) {
+        sp.edit().putString(KEY_DESKTOP_BROWSER_BRAND, brand.id).apply()
+        _desktopBrowserBrand.value = brand
+    }
+
     fun setRunMode(mode: RunMode) {
         sp.edit().putString(KEY_RUN_MODE, mode.name).apply()
         _runMode.value = mode
@@ -258,6 +269,7 @@ class MagpiePreferences(context: Context) {
         private const val KEY_REMOTE_URL = "remote_url"
         private const val KEY_REMOTE_KEY = "remote_key"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_DESKTOP_BROWSER_BRAND = "desktop_browser_brand"
         private const val KEY_ACCENT_HEX = "accent_hex"
         private const val KEY_AUTO_CHECK_APP_UPDATE = "auto_check_app_update"
         private const val KEY_AUTO_UPDATE_PLUGINS = "auto_update_plugins"

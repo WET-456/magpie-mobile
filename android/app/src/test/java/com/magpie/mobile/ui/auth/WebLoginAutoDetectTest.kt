@@ -177,4 +177,75 @@ class WebLoginAutoDetectTest {
         assertEquals("\"u:1;role=p\"", parsed["bce-user-info"])
         assertEquals("xyz==", parsed["BDUSS"])
     }
+
+    @Test
+    fun resolveBrowserTrackCleanlySplitsPluginDrivenVsAppDriven() {
+        // Track A: plugin launches its own CDP browser (`opened=true`, method:"auto")
+        assertEquals(
+            SignInBrowserTrack.PLUGIN_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = true,
+                pasteCode = false,
+                pasteCallback = false,
+                pasteKey = false,
+                url = "https://login.bce.baidu.com/",
+            ),
+        )
+        // Track A: plugin returns empty url in method:"auto" and spawns CDP in callback() without setting opened=true
+        assertEquals(
+            SignInBrowserTrack.PLUGIN_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = false,
+                pasteCode = false,
+                pasteCallback = false,
+                pasteKey = false,
+                url = "",
+            ),
+        )
+        // Track A: active CDP session always takes ownership
+        assertEquals(
+            SignInBrowserTrack.PLUGIN_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = false,
+                pasteCode = false,
+                pasteCallback = true,
+                pasteKey = false,
+                url = "https://auth.example.com/oauth",
+                hasActiveCdpSession = true,
+            ),
+        )
+        // Track B: paste-cookie plugin that sets `opened=true` only to suppress desktop auto-open (e.g. dumate-plus manual)
+        assertEquals(
+            SignInBrowserTrack.APP_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = true,
+                pasteCode = true,
+                pasteCallback = false,
+                pasteKey = false,
+                url = "",
+            ),
+        )
+        // Track B: standard OAuth method:"auto" with a login URL where plugin does not launch a browser
+        assertEquals(
+            SignInBrowserTrack.APP_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = false,
+                pasteCode = false,
+                pasteCallback = false,
+                pasteKey = false,
+                url = "https://auth.example.com/authorize",
+            ),
+        )
+        // Track B: paste-callback OAuth login where plugin does not launch a browser
+        assertEquals(
+            SignInBrowserTrack.APP_DRIVEN,
+            PluginWebLoginCatalog.resolveBrowserTrack(
+                opened = false,
+                pasteCode = false,
+                pasteCallback = true,
+                pasteKey = false,
+                url = "https://auth.example.com/oauth",
+            ),
+        )
+    }
 }

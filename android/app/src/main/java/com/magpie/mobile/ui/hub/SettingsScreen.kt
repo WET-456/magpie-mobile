@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
@@ -84,6 +85,7 @@ import com.magpie.mobile.BuildConfig
 import com.magpie.mobile.MagpieApplication
 import com.magpie.mobile.core.DaemonPhase
 import com.magpie.mobile.core.DaemonStatus
+import com.magpie.mobile.core.DesktopBrowserBrand
 import com.magpie.mobile.core.KeepAliveHelper
 import com.magpie.mobile.core.MagpieForegroundService
 import com.magpie.mobile.core.safeSuspendCatching
@@ -130,6 +132,7 @@ fun SettingsScreen(
 
     val themeMode by app.prefs.themeMode.collectAsState()
     val accentHex by app.prefs.accentHex.collectAsState()
+    val desktopBrowserBrand by app.prefs.desktopBrowserBrand.collectAsState()
     val autoCheckUpdate by app.prefs.autoCheckAppUpdate.collectAsState()
     val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
     val updateIntervalHours by app.prefs.updateIntervalHours.collectAsState()
@@ -239,6 +242,44 @@ fun SettingsScreen(
                         trailingText = if (status.isRemote) "远程" else "本机",
                         onClick = onOpenGateway,
                     )
+                }
+            }
+
+            // Virtual Desktop Browser identity (lets desktop-browser-probing plugins detect & launch our WebView via CDP)
+            item {
+                SectionHeaderText("内置桌面浏览器")
+                MagpieCard(cornerRadius = 20.dp) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.DesktopWindows, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("伪装桌面浏览器", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text(desktopBrowserBrand.secChBrand, color = c.muted, fontSize = 12.sp)
+                        }
+                        SegmentedControl(
+                            options = DesktopBrowserBrand.entries.map { it to it.label },
+                            selected = desktopBrowserBrand,
+                            onSelect = { brand ->
+                                app.prefs.setDesktopBrowserBrand(brand)
+                                app.browserBridge.syncBrand(brand)
+                                Toast.makeText(context, "内置浏览器已伪装为 ${brand.secChBrand}", Toast.LENGTH_SHORT).show()
+                            },
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "向百度搭子、OfficeAce 等插件暴露本机桌面浏览器与 CDP 调试通道，免报错自动拉起内置浏览器登录。",
+                            color = c.muted,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
                 }
             }
 
