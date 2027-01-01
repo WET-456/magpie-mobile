@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,11 +134,6 @@ fun SettingsScreen(
     val themeMode by app.prefs.themeMode.collectAsState()
     val accentHex by app.prefs.accentHex.collectAsState()
     val desktopBrowserBrand by app.prefs.desktopBrowserBrand.collectAsState()
-    val autoCheckUpdate by app.prefs.autoCheckAppUpdate.collectAsState()
-    val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
-    val updateIntervalHours by app.prefs.updateIntervalHours.collectAsState()
-    val updateState by app.updates.state.collectAsState()
-    val logs by app.daemon.logs.collectAsState()
     val preloadVersion by app.preloader.preloadVersion.collectAsState()
 
     var showCustomAccentDialog by remember { mutableStateOf(false) }
@@ -211,13 +207,10 @@ fun SettingsScreen(
             item {
                 SectionHeaderText("功能")
                 MagpieCard(cornerRadius = 20.dp) {
-                    GroupedListRow(
-                        title = "插件",
-                        subtitle = "订阅与扩展插件 · 中间件 · 工具页面",
-                        icon = Icons.Outlined.Extension,
-                        iconTint = c.accent,
-                        trailingText = if (updateState.pendingPluginCount > 0) "有 ${updateState.pendingPluginCount} 个更新" else bunText,
-                        onClick = onOpenPlugins,
+                    SettingsPluginsToolRow(
+                        app = app,
+                        bunText = bunText,
+                        onOpenPlugins = onOpenPlugins,
                     )
                     MagpieCardDivider(indentStart = 62.dp)
                     GroupedListRow(
@@ -412,262 +405,13 @@ fun SettingsScreen(
                 }
             }
 
-            // Compact App & Plugin Auto-Updates card
+            // Compact App & Plugin Auto-Updates card (isolated state scope so switch flips never recompose SettingsScreen)
             item {
-                SectionHeaderText("更新")
-                MagpieCard(cornerRadius = 20.dp) {
-                    val offer = updateState.appRelease
-                    // Row 1: App Update (compact)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (offer != null) {
-                                    onOpenAppUpdate()
-                                } else if (!updateState.appChecking) {
-                                    scope.launch {
-                                        val found = app.updates.checkAppUpdate(force = true)
-                                        if (found != null) {
-                                            onOpenAppUpdate()
-                                        } else if (app.updates.state.value.appError.isBlank()) {
-                                            Toast.makeText(context, "当前已是最新版本 v${BuildConfig.VERSION_NAME}", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "检查失败: ${app.updates.state.value.appError}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (offer != null) c.accentSoft else c.pill),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Outlined.SystemUpdate,
-                                contentDescription = null,
-                                tint = if (offer != null) c.accent else c.fg,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (offer != null) "发现新版本 v${offer.version}" else "应用更新",
-                                color = c.fg,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = when {
-                                    updateState.appChecking -> "正在检查 GitHub Releases…"
-                                    offer != null -> "当前 v${BuildConfig.VERSION_NAME} · 点击安装"
-                                    updateState.appError.isNotBlank() -> "检查失败：${updateState.appError}"
-                                    updateState.appUpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
-                                    else -> "当前 v${BuildConfig.VERSION_NAME}"
-                                },
-                                color = c.muted,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        when {
-                            updateState.appChecking -> CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
-                            offer != null -> PillBadge("v${offer.version}", bg = c.accentSoft, fg = c.accent, mono = true)
-                            else -> Text("检查", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-
-                    MagpieCardDivider(indentStart = 60.dp)
-
-                    // Row 2: Auto-check switch + inline compact cycle selector
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { app.prefs.setAutoCheckAppUpdate(!autoCheckUpdate) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("自动检查更新", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("启动按周期静默检查应用与插件", color = c.muted, fontSize = 11.5.sp)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = autoCheckUpdate,
-                                onCheckedChange = { on -> app.prefs.setAutoCheckAppUpdate(on) },
-                                colors = magpieSwitchColors(),
-                            )
-                        }
-                        if (autoCheckUpdate) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text("周期", color = c.muted, fontSize = 11.5.sp)
-                                Spacer(Modifier.width(2.dp))
-                                val activeInterval = if (updateIntervalHours in setOf(6, 12, 24)) updateIntervalHours else 6
-                                listOf(6 to "6 小时", 12 to "12 小时", 24 to "24 小时").forEach { (hrs, label) ->
-                                    val on = activeInterval == hrs
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(28.dp)
-                                            .clip(CircleShape)
-                                            .background(if (on) c.accentSoft else c.pill)
-                                            .clickable { app.prefs.setUpdateIntervalHours(hrs) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (on) c.accent else c.fg2,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    MagpieCardDivider(indentStart = 16.dp)
-
-                    // Row 3: Merged compact Plugin Auto-Update + Check / Update All action
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (updateState.pendingPluginCount > 0) c.accentSoft else c.pill),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Upgrade,
-                                    contentDescription = null,
-                                    tint = if (updateState.pendingPluginCount > 0) c.accent else c.fg,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        updateState.pluginUpdatingAll -> "正在更新插件…"
-                                        updateState.pendingPluginCount > 0 -> "插件更新 (${updateState.pendingPluginCount})"
-                                        else -> "插件自动更新"
-                                    },
-                                    color = if (updateState.pendingPluginCount > 0) c.accent else c.fg,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = when {
-                                        updateState.pluginUpdatingAll && updateState.pluginUpdateTotal > 0 ->
-                                            "进度 ${updateState.pluginUpdateDone} / ${updateState.pluginUpdateTotal}"
-                                        updateState.pluginChecking -> "正在检查插件版本…"
-                                        updateState.pendingPluginCount > 0 ->
-                                            updateState.waitingPlugins.take(2).joinToString("、") { it.`package`.substringAfterLast('/') }
-                                        updateState.recentAutoUpdated.isNotEmpty() -> {
-                                            val last = updateState.recentAutoUpdated.first()
-                                            "已升级 ${last.`package`.substringAfterLast('/')} v${last.to}"
-                                        }
-                                        autoUpdatePlugins -> "定时静默升级（锁版与本地除外）"
-                                        else -> "仅手动检查更新"
-                                    },
-                                    color = c.muted,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            val hasPending = updateState.pendingPluginCount > 0
-                            Box(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hasPending) c.primaryBtn else c.pill)
-                                    .clickable(enabled = gatewayReady && !updateState.pluginChecking && !updateState.pluginUpdatingAll) {
-                                        scope.launch {
-                                            if (hasPending) {
-                                                app.updates.updateAllPluginsNow(silent = false)
-                                                    .onSuccess { n -> Toast.makeText(context, "已完成 $n 个插件更新", Toast.LENGTH_SHORT).show() }
-                                                    .onFailure { Toast.makeText(context, "更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                            } else {
-                                                app.updates.checkPluginUpdatesNow(autoApplyIfEnabled = autoUpdatePlugins)
-                                                    .onSuccess { n ->
-                                                        val msg = when {
-                                                            n == 0 -> "所有插件均为最新版本"
-                                                            autoUpdatePlugins -> "发现 $n 个插件更新，已自动更新"
-                                                            else -> "发现 $n 个插件有新版本"
-                                                        }
-                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                    }
-                                                    .onFailure { Toast.makeText(context, "检查失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (updateState.pluginChecking || updateState.pluginUpdatingAll) {
-                                    CircularProgressIndicator(strokeWidth = 1.8.dp, color = if (hasPending) c.onPrimaryBtn else c.accent, modifier = Modifier.size(12.dp))
-                                } else {
-                                    Text(
-                                        text = if (hasPending) "更新" else "检查",
-                                        color = if (hasPending) c.onPrimaryBtn else c.fg2,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = autoUpdatePlugins,
-                                onCheckedChange = { on ->
-                                    app.prefs.setAutoUpdatePlugins(on)
-                                    if (on && gatewayReady) {
-                                        scope.launch { app.updates.syncPluginUpdatesFromGateway(triggerCheckIfStale = false) }
-                                    }
-                                },
-                                colors = magpieSwitchColors(),
-                            )
-                        }
-                        if (updateState.pluginUpdatingAll && updateState.pluginUpdateTotal > 0) {
-                            LinearProgressIndicator(
-                                progress = { (updateState.pluginUpdateDone.toFloat() / updateState.pluginUpdateTotal.toFloat()).coerceIn(0f, 1f) },
-                                color = c.accent,
-                                trackColor = c.pill,
-                                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
-                            )
-                        }
-                    }
-                }
+                SettingsUpdateSection(
+                    app = app,
+                    gatewayReady = gatewayReady,
+                    onOpenAppUpdate = onOpenAppUpdate,
+                )
             }
 
             // Gateway & Android Keep-alive
@@ -847,25 +591,13 @@ fun SettingsScreen(
                 }
             }
 
-            // Diagnostics
+            // Diagnostics (isolated log-count collector so daemon log lines never recompose SettingsScreen)
             item {
-                SectionHeaderText("诊断")
-                MagpieCard(cornerRadius = 20.dp) {
-                    GroupedListRow(
-                        title = "内核运行日志",
-                        subtitle = "App ${BuildConfig.VERSION_NAME} · ${logs.size} 行",
-                        icon = Icons.Outlined.Terminal,
-                        onClick = { showLogsSheet = true },
-                    )
-                    MagpieCardDivider(indentStart = 62.dp)
-                    GroupedListRow(
-                        title = "重新查看首次引导",
-                        subtitle = "5 页激活介绍与保活权限向导",
-                        icon = Icons.Outlined.AutoAwesome,
-                        iconTint = c.accent,
-                        onClick = onReplayOnboarding,
-                    )
-                }
+                SettingsDiagnosticsSection(
+                    app = app,
+                    onOpenLogs = { showLogsSheet = true },
+                    onReplayOnboarding = onReplayOnboarding,
+                )
             }
         }
     }
@@ -902,9 +634,7 @@ fun SettingsScreen(
 
     if (showLogsSheet) {
         LogsModalSheet(
-            logs = logs,
-            onCopy = { copyToClipboard(context, "Magpie Logs", logs.joinToString("\n"), "已复制日志") },
-            onClear = { app.daemon.clearLogs() },
+            app = app,
             onDismiss = { showLogsSheet = false },
         )
     }
@@ -987,13 +717,339 @@ private fun SyncTextField(
 }
 
 @Composable
+private fun SettingsPluginsToolRow(
+    app: MagpieApplication,
+    bunText: String,
+    onOpenPlugins: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val updateState by app.updates.state.collectAsState()
+    GroupedListRow(
+        title = "插件",
+        subtitle = "订阅与扩展插件 · 中间件 · 工具页面",
+        icon = Icons.Outlined.Extension,
+        iconTint = c.accent,
+        trailingText = if (updateState.pendingPluginCount > 0) "有 ${updateState.pendingPluginCount} 个更新" else bunText,
+        onClick = onOpenPlugins,
+    )
+}
+
+@Composable
+private fun SettingsUpdateSection(
+    app: MagpieApplication,
+    gatewayReady: Boolean,
+    onOpenAppUpdate: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val autoCheckUpdate by app.prefs.autoCheckAppUpdate.collectAsState()
+    val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
+    val updateIntervalHours by app.prefs.updateIntervalHours.collectAsState()
+    val updateState by app.updates.state.collectAsState()
+
+    SectionHeaderText("更新")
+    MagpieCard(cornerRadius = 20.dp) {
+        val offer = updateState.appRelease
+        // Row 1: App Update (compact)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (offer != null) {
+                        onOpenAppUpdate()
+                    } else if (!updateState.appChecking) {
+                        scope.launch {
+                            val found = app.updates.checkAppUpdate(force = true)
+                            if (found != null) {
+                                onOpenAppUpdate()
+                            } else if (app.updates.state.value.appError.isBlank()) {
+                                Toast.makeText(context, "当前已是最新版本 v${BuildConfig.VERSION_NAME}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "检查失败: ${app.updates.state.value.appError}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (offer != null) c.accentSoft else c.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.SystemUpdate,
+                    contentDescription = null,
+                    tint = if (offer != null) c.accent else c.fg,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (offer != null) "发现新版本 v${offer.version}" else "应用更新",
+                    color = c.fg,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        updateState.appChecking -> "正在检查 GitHub Releases…"
+                        offer != null -> "当前 v${BuildConfig.VERSION_NAME} · 点击安装"
+                        updateState.appError.isNotBlank() -> "检查失败：${updateState.appError}"
+                        updateState.appUpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
+                        else -> "当前 v${BuildConfig.VERSION_NAME}"
+                    },
+                    color = c.muted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            when {
+                updateState.appChecking -> CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(16.dp))
+                offer != null -> PillBadge("v${offer.version}", bg = c.accentSoft, fg = c.accent, mono = true)
+                else -> Text("检查", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        MagpieCardDivider(indentStart = 60.dp)
+
+        // Row 2: Auto-check switch + inline compact cycle selector
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { app.prefs.setAutoCheckAppUpdate(!autoCheckUpdate) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("自动检查更新", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("启动按周期静默检查应用与插件", color = c.muted, fontSize = 11.5.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = autoCheckUpdate,
+                    onCheckedChange = { on -> app.prefs.setAutoCheckAppUpdate(on) },
+                    colors = magpieSwitchColors(),
+                )
+            }
+            if (autoCheckUpdate) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("周期", color = c.muted, fontSize = 11.5.sp)
+                    Spacer(Modifier.width(2.dp))
+                    val activeInterval = if (updateIntervalHours in setOf(6, 12, 24)) updateIntervalHours else 6
+                    listOf(6 to "6 小时", 12 to "12 小时", 24 to "24 小时").forEach { (hrs, label) ->
+                        val on = activeInterval == hrs
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(CircleShape)
+                                .background(if (on) c.accentSoft else c.pill)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { app.prefs.setUpdateIntervalHours(hrs) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (on) c.accent else c.fg2,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        MagpieCardDivider(indentStart = 16.dp)
+
+        // Row 3: Merged compact Plugin Auto-Update + Check / Update All action
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { app.updates.setAutoUpdatePlugins(!autoUpdatePlugins) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (updateState.pendingPluginCount > 0) c.accentSoft else c.pill),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Upgrade,
+                            contentDescription = null,
+                            tint = if (updateState.pendingPluginCount > 0) c.accent else c.fg,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                updateState.pluginUpdatingAll -> "正在更新插件…"
+                                updateState.pendingPluginCount > 0 -> "插件更新 (${updateState.pendingPluginCount})"
+                                else -> "插件自动更新"
+                            },
+                            color = if (updateState.pendingPluginCount > 0) c.accent else c.fg,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when {
+                                updateState.pluginUpdatingAll && updateState.pluginUpdateTotal > 0 ->
+                                    "进度 ${updateState.pluginUpdateDone} / ${updateState.pluginUpdateTotal}"
+                                updateState.pluginChecking -> "正在检查插件版本…"
+                                updateState.pendingPluginCount > 0 ->
+                                    updateState.waitingPlugins.take(2).joinToString("、") { it.`package`.substringAfterLast('/') }
+                                updateState.recentAutoUpdated.isNotEmpty() -> {
+                                    val last = updateState.recentAutoUpdated.first()
+                                    "已升级 ${last.`package`.substringAfterLast('/')} v${last.to}"
+                                }
+                                autoUpdatePlugins -> "定时静默升级（锁版与本地除外）"
+                                else -> "仅手动检查更新"
+                            },
+                            color = c.muted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                val hasPending = updateState.pendingPluginCount > 0
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(if (hasPending) c.primaryBtn else c.pill)
+                        .clickable(enabled = gatewayReady && !updateState.pluginChecking && !updateState.pluginUpdatingAll) {
+                            scope.launch {
+                                if (hasPending) {
+                                    app.updates.updateAllPluginsNow(silent = false)
+                                        .onSuccess { n -> Toast.makeText(context, "已完成 $n 个插件更新", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { Toast.makeText(context, "更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                } else {
+                                    app.updates.checkPluginUpdatesNow(autoApplyIfEnabled = autoUpdatePlugins)
+                                        .onSuccess { n ->
+                                            val msg = when {
+                                                n == 0 -> "所有插件均为最新版本"
+                                                autoUpdatePlugins -> "发现 $n 个插件更新，已自动更新"
+                                                else -> "发现 $n 个插件有新版本"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { Toast.makeText(context, "检查失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (updateState.pluginChecking || updateState.pluginUpdatingAll) {
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, color = if (hasPending) c.onPrimaryBtn else c.accent, modifier = Modifier.size(12.dp))
+                    } else {
+                        Text(
+                            text = if (hasPending) "更新" else "检查",
+                            color = if (hasPending) c.onPrimaryBtn else c.fg2,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = autoUpdatePlugins,
+                    onCheckedChange = { on -> app.updates.setAutoUpdatePlugins(on) },
+                    colors = magpieSwitchColors(),
+                )
+            }
+            if (updateState.pluginUpdatingAll && updateState.pluginUpdateTotal > 0) {
+                LinearProgressIndicator(
+                    progress = { (updateState.pluginUpdateDone.toFloat() / updateState.pluginUpdateTotal.toFloat()).coerceIn(0f, 1f) },
+                    color = c.accent,
+                    trackColor = c.pill,
+                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDiagnosticsSection(
+    app: MagpieApplication,
+    onOpenLogs: () -> Unit,
+    onReplayOnboarding: () -> Unit,
+) {
+    val c = MagpieTheme.colors
+    val logs by app.daemon.logs.collectAsState()
+    SectionHeaderText("诊断")
+    MagpieCard(cornerRadius = 20.dp) {
+        GroupedListRow(
+            title = "内核运行日志",
+            subtitle = "App ${BuildConfig.VERSION_NAME} · ${logs.size} 行",
+            icon = Icons.Outlined.Terminal,
+            onClick = onOpenLogs,
+        )
+        MagpieCardDivider(indentStart = 62.dp)
+        GroupedListRow(
+            title = "重新查看首次引导",
+            subtitle = "5 页激活介绍与保活权限向导",
+            icon = Icons.Outlined.AutoAwesome,
+            iconTint = c.accent,
+            onClick = onReplayOnboarding,
+        )
+    }
+}
+
+@Composable
 private fun LogsModalSheet(
-    logs: List<String>,
-    onCopy: () -> Unit,
-    onClear: () -> Unit,
+    app: MagpieApplication,
     onDismiss: () -> Unit,
 ) {
     val c = MagpieTheme.colors
+    val context = LocalContext.current
+    val logs by app.daemon.logs.collectAsState()
     MagpieBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -1004,10 +1060,13 @@ private fun LogsModalSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("内核日志", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                IconButton(
+                    onClick = { copyToClipboard(context, "Magpie Logs", logs.joinToString("\n"), "已复制日志") },
+                    modifier = Modifier.size(36.dp),
+                ) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = c.fg2, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { app.daemon.clearLogs() }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.DeleteSweep, contentDescription = "清空", tint = c.muted, modifier = Modifier.size(18.dp))
                 }
             }

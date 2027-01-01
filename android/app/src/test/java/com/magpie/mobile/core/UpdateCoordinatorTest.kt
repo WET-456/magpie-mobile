@@ -1,5 +1,9 @@
 package com.magpie.mobile.core
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -7,7 +11,30 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class UpdateCoordinatorTest {
+
+    @Test
+    fun coalescingToggleDispatcherCancelsRapidFlipOffAndRunsOnceOnSettledOn() = runTest {
+        val dispatcher = CoalescingToggleDispatcher(scope = this, debounceMs = 350L)
+        var runs = 0
+
+        // Rapid ON -> OFF within debounce window never triggers background sync
+        dispatcher.submit(enabled = true) { runs++ }
+        advanceTimeBy(150L)
+        dispatcher.submit(enabled = false) { runs++ }
+        advanceUntilIdle()
+        assertEquals(0, runs)
+
+        // Rapid ON -> ON coalesces into a single sync after debounce settles
+        dispatcher.submit(enabled = true) { runs++ }
+        advanceTimeBy(200L)
+        dispatcher.submit(enabled = true) { runs++ }
+        advanceTimeBy(300L)
+        assertEquals(0, runs)
+        advanceTimeBy(60L)
+        assertEquals(1, runs)
+    }
 
     @Test
     fun semverComparisonHandlesVPrefixAndPrerelease() {

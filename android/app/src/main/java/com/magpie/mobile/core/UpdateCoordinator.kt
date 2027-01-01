@@ -13,6 +13,7 @@ import com.magpie.mobile.data.PluginAutoUpdated
 import com.magpie.mobile.data.PluginWaitingUpdate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,6 +95,37 @@ data class UpdateCenterState(
 }
 
 /**
+ * Coalesces rapid on/off switch flips onto a background scope after [debounceMs], ensuring
+ * UI switch animations finish completely without main-thread contention and cancelling any
+ * queued sync immediately if the user turns the toggle back off.
+ */
+internal class CoalescingToggleDispatcher(
+    private val scope: CoroutineScope,
+    private val debounceMs: Long = 350L,
+) {
+    private val lock = Any()
+    private var pendingJob: Job? = null
+
+    fun submit(
+        enabled: Boolean,
+        shouldStillRun: () -> Boolean = { enabled },
+        action: suspend () -> Unit,
+    ) {
+        synchronized(lock) {
+            pendingJob?.cancel()
+            pendingJob = null
+            if (!enabled) return
+            pendingJob = scope.launch {
+                delay(debounceMs)
+                if (shouldStillRun()) {
+                    action()
+                }
+            }
+        }
+    }
+}
+
+/**
  * Coordinates automatic & manual updates for both:
  * 1. **Magpie Mobile App** via GitHub Releases (`WET-456/magpie-mobile`), including SHA-256 verification
  *    and `FileProvider` package installation.
@@ -104,6 +136,7 @@ class UpdateCoordinator(
     private val app: MagpieApplication,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val toggleDispatcher = CoalescingToggleDispatcher(scope, debounceMs = 350L)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -298,9 +331,25 @@ class UpdateCoordinator(
         context.startActivity(intent)
     }
 
+    /**
+     * Instantly flips the global plugin auto-update preference in memory and schedules any
+     * gateway sync off the main thread after the Switch animation settles.
+     */
+    fun setAutoUpdatePlugins(enabled: Boolean) {
+        app.prefs.setAutoUpdatePlugins(enabled)
+        toggleDispatcher.submit(
+            enabled = enabled && app.daemon.status.value.phase == DaemonPhase.RUNNING,
+            shouldStillRun = {
+                app.prefs.autoUpdatePlugins.value && app.daemon.status.value.phase == DaemonPhase.RUNNING
+            },
+        ) {
+            syncPluginUpdatesFromGateway(triggerCheckIfStale = false)
+        }
+    }
+
     /** Reads cached Go plugin updates (`GET /api/plugins/updates`) and optionally runs an active check + auto-update. */
-    suspend fun syncPluginUpdatesFromGateway(triggerCheckIfStale: Boolean = false) {
-        if (app.daemon.status.value.phase != DaemonPhase.RUNNING) return
+    suspend fun syncPluginUpdatesFromGateway(triggerCheckIfStale: Boolean = false) = withContext(Dispatchers.IO) {
+        if (app.daemon.status.value.phase != DaemonPhase.RUNNING) return@withContext
         val updates = safeSuspendCatching { app.api.getPluginUpdates() }.getOrNull()
         if (updates != null) {
             _state.update {
@@ -317,7 +366,7 @@ class UpdateCoordinator(
             val installedCount = app.pluginCatalog.snapshotInputs().installed.size
             if (installedCount > 0 && (updates == null || updates.checked.isBlank())) {
                 checkPluginUpdatesNow(autoApplyIfEnabled = true)
-                return
+                return@withContext
             }
         }
 
@@ -330,12 +379,12 @@ class UpdateCoordinator(
     suspend fun checkPluginUpdatesNow(
         spec: String = "",
         autoApplyIfEnabled: Boolean = false,
-    ): Result<Int> {
+    ): Result<Int> = withContext(Dispatchers.IO) {
         if (app.daemon.status.value.phase != DaemonPhase.RUNNING) {
-            return Result.failure(IllegalStateException("本机网关未运行"))
+            return@withContext Result.failure(IllegalStateException("本机网关未运行"))
         }
         _state.update { it.copy(pluginChecking = true, pluginError = "") }
-        return try {
+        try {
             val resp = app.api.checkPluginUpdates(spec)
             resp.state?.let { st ->
                 app.pluginCatalog.submit { cur ->
@@ -370,11 +419,11 @@ class UpdateCoordinator(
     }
 
     /** Runs Go core `POST /api/plugins/update` with live progress polling (`GET /api/plugins/progress`). */
-    suspend fun updateAllPluginsNow(silent: Boolean = false): Result<Int> {
+    suspend fun updateAllPluginsNow(silent: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
         if (app.daemon.status.value.phase != DaemonPhase.RUNNING) {
-            return Result.failure(IllegalStateException("本机网关未运行"))
+            return@withContext Result.failure(IllegalStateException("本机网关未运行"))
         }
-        if (_state.value.pluginUpdatingAll) return Result.success(0)
+        if (_state.value.pluginUpdatingAll) return@withContext Result.success(0)
         val beforeWaiting = _state.value.waitingPlugins.size
         _state.update {
             it.copy(
@@ -396,7 +445,7 @@ class UpdateCoordinator(
                 delay(700L)
             }
         }
-        return try {
+        try {
             val updatedState = app.catalogSync.runPluginMutation(affectsCatalog = true) {
                 app.api.updateAllPlugins()
             }

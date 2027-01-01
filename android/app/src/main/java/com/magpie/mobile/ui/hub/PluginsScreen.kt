@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -158,6 +159,7 @@ import com.magpie.mobile.ui.theme.MagpieColors
 import com.magpie.mobile.ui.theme.MagpieMono
 import com.magpie.mobile.ui.theme.MagpieTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -166,6 +168,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
 
 private enum class PluginTab(val label: String) {
     DISCOVER("发现"),
@@ -201,8 +204,6 @@ fun PluginsScreen(
     val scope = rememberCoroutineScope()
 
     val showDesktopOptIn by app.prefs.showDesktopAgentPlugins.collectAsState()
-    val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
-    val updateState by app.updates.state.collectAsState()
     val index by app.pluginCatalog.index.collectAsState()
 
     var tab by remember { mutableStateOf(PluginTab.DISCOVER) }
@@ -214,6 +215,9 @@ fun PluginsScreen(
     var mirrorBusy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var busyKey by remember { mutableStateOf<String?>(null) }
+    var optimisticAutoUpdate by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val autoUpdateSeq = remember { ConcurrentHashMap<String, Long>() }
+    val autoUpdateJobs = remember { HashMap<String, Job>() }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -234,9 +238,11 @@ fun PluginsScreen(
         shownCount = 40
     }
 
-    // Off-main-thread single-pass query over pre-sorted index (120ms debounce while typing)
+    // Off-main-thread single-pass query over pre-sorted index (120ms debounce while typing).
+    // Remember initialValue so unrelated recompositions NEVER run index.query() on the Main thread.
+    val initialPluginView = remember { if (filterQuery.text.isEmpty()) index?.query(filterQuery) else null }
     val pluginView by produceState<PluginView?>(
-        initialValue = if (filterQuery.text.isEmpty()) index?.query(filterQuery) else null,
+        initialValue = initialPluginView,
         index,
         filterQuery,
     ) {
@@ -483,6 +489,37 @@ fun PluginsScreen(
         if (entry.providers.isNotEmpty() || listing?.providers?.isNotEmpty() == true) return true
         val tier = PluginFilterPolicy.classifyInstalled(entry)
         return tier == MobilePluginTier.PROVIDER_PROXY && !entry.inMagpieOnly && !entry.middlewareOnly && !entry.gatewayOnly
+    }
+
+    fun togglePluginAutoUpdate(spec: String, nextAuto: Boolean) {
+        optimisticAutoUpdate = optimisticAutoUpdate + (spec to nextAuto)
+        val seq = (autoUpdateSeq[spec] ?: 0L) + 1L
+        autoUpdateSeq[spec] = seq
+        autoUpdateJobs[spec]?.cancel()
+        autoUpdateJobs[spec] = app.catalogSync.mutationScope.launch {
+            delay(220L)
+            val result = safeSuspendCatching {
+                app.api.setPluginAutoUpdate(spec, if (nextAuto) "on" else "off")
+            }
+            if (autoUpdateSeq[spec] != seq) return@launch
+            result.onSuccess { resp ->
+                if (resp.held == null) {
+                    app.uiCache.installedPlugins = resp.plugins
+                    app.pluginCatalog.submit { cur -> cur.copy(installed = resp.plugins) }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    if (autoUpdateSeq[spec] == seq) {
+                        optimisticAutoUpdate = optimisticAutoUpdate - spec
+                        Toast.makeText(
+                            app.applicationContext,
+                            "自动更新设置失败: ${err.message ?: "请重试"}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            }
+        }
     }
 
     fun runOp(
@@ -824,51 +861,10 @@ fun PluginsScreen(
                         }
                     } else {
                         item(key = "installed-update-bar", contentType = "header") {
-                            PluginAutoUpdateBanner(
-                                autoUpdateOn = autoUpdatePlugins,
-                                checking = updateState.pluginChecking,
-                                updatingAll = updateState.pluginUpdatingAll,
-                                done = updateState.pluginUpdateDone,
-                                total = updateState.pluginUpdateTotal,
-                                pendingCount = updateState.pendingPluginCount,
-                                recentUpdatedCount = updateState.recentAutoUpdated.size,
-                                enabled = gatewayReady,
-                                onToggleAuto = { nextOn ->
-                                    app.prefs.setAutoUpdatePlugins(nextOn)
-                                    Toast.makeText(
-                                        context,
-                                        if (nextOn) "已开启插件自动更新" else "已关闭插件自动更新",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    if (nextOn && gatewayReady) {
-                                        scope.launch { app.updates.syncPluginUpdatesFromGateway(triggerCheckIfStale = false) }
-                                    }
-                                },
-                                onCheckNow = {
-                                    scope.launch {
-                                        app.updates.checkPluginUpdatesNow(autoApplyIfEnabled = autoUpdatePlugins)
-                                            .onSuccess { n ->
-                                                val msg = when {
-                                                    n == 0 -> "所有已装插件均为最新版"
-                                                    autoUpdatePlugins -> "发现 $n 个更新，已自动升级"
-                                                    else -> "发现 $n 个插件有新版本"
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                refreshTick++
-                                            }
-                                            .onFailure { Toast.makeText(context, "检查更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
-                                onUpdateAll = {
-                                    scope.launch {
-                                        app.updates.updateAllPluginsNow(silent = false)
-                                            .onSuccess { n ->
-                                                Toast.makeText(context, "已完成 $n 个插件更新", Toast.LENGTH_SHORT).show()
-                                                refreshTick++
-                                            }
-                                            .onFailure { Toast.makeText(context, "批量更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
+                            InstalledPluginAutoUpdateHeader(
+                                app = app,
+                                gatewayReady = gatewayReady,
+                                onPluginsChanged = { refreshTick++ },
                             )
                         }
                         items(installed, key = { "e:" + it.spec }, contentType = { "installed" }) { e ->
@@ -1130,10 +1126,19 @@ fun PluginsScreen(
         val detailPkg = liveListing?.`package` ?: liveEntry?.let { it.`package`.ifBlank { PluginMarket.packageName(it.spec) } }.orEmpty()
         val detailStat = liveListing?.let { PluginMarket.countFor(it, counts) }
             ?: counts[PluginMarket.packageName(detailPkg)]
+        val effectiveAutoWanted = liveEntry?.let { optimisticAutoUpdate[it.spec] ?: it.autoWanted } ?: false
+        LaunchedEffect(liveEntry?.spec, liveEntry?.autoWanted, optimisticAutoUpdate) {
+            val spec = liveEntry?.spec ?: return@LaunchedEffect
+            val pending = optimisticAutoUpdate[spec] ?: return@LaunchedEffect
+            if (liveEntry.autoWanted == pending) {
+                optimisticAutoUpdate = optimisticAutoUpdate - spec
+            }
+        }
         PluginDetailSheet(
             app = app,
             listing = liveListing,
             entry = liveEntry,
+            autoUpdateChecked = effectiveAutoWanted,
             stat = detailStat,
             liked = isLiked(detailPkg),
             likeBusy = likeBusyPkg != null && likeBusyPkg == PluginMarket.packageName(detailPkg),
@@ -1154,15 +1159,7 @@ fun PluginsScreen(
             onUpgrade = { liveEntry?.let(::upgrade) },
             onToggle = { on -> liveEntry?.let { runOp(it.spec, "off", it.spec, off = !on) } },
             onToggleAutoUpdate = { nextAuto ->
-                liveEntry?.let {
-                    runOp(
-                        key = it.spec,
-                        op = "autoupdate",
-                        spec = it.spec,
-                        value = if (nextAuto) "on" else "off",
-                        okMsg = if (nextAuto) "已为该插件开启自动更新" else "已为该插件关闭自动更新",
-                    )
-                }
+                liveEntry?.let { togglePluginAutoUpdate(it.spec, nextAuto) }
             },
             onSignIn = { liveEntry?.let { detail = null; signIn(it, liveListing) } },
             onManageAccounts = if (signedSub != null && onOpenProvider != null) {
@@ -2197,6 +2194,7 @@ private fun PluginDetailSheet(
     app: MagpieApplication,
     listing: PluginListingItem?,
     entry: PluginEntryItem?,
+    autoUpdateChecked: Boolean,
     stat: PluginCountStat?,
     liked: Boolean,
     likeBusy: Boolean,
@@ -2491,14 +2489,19 @@ private fun PluginDetailSheet(
                 if (!isLocalPath && !entry.pinned) {
                     MagpieSwitchRow(
                         title = "自动更新此插件",
-                        subtitle = if (entry.autoWanted) "内核将定期检查并静默升级到最新版本" else "发现新版本时仅提示，等待手动更新",
-                        checked = entry.autoWanted,
+                        subtitle = if (autoUpdateChecked) "内核将定期检查并静默升级到最新版本" else "发现新版本时仅提示，等待手动更新",
+                        checked = autoUpdateChecked,
                         enabled = !busy,
                         horizontalPadding = 14.dp,
                         verticalPadding = 10.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .background(c.card2),
+                            .background(c.card2)
+                            .clickable(
+                                enabled = !busy,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { onToggleAutoUpdate(!autoUpdateChecked) },
                         onCheckedChange = onToggleAutoUpdate,
                     )
                 }
@@ -2656,6 +2659,56 @@ private fun PluginOptionsSheet(
 // ---------------------------------------------------------------------------------------------
 
 @Composable
+private fun InstalledPluginAutoUpdateHeader(
+    app: MagpieApplication,
+    gatewayReady: Boolean,
+    onPluginsChanged: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val autoUpdatePlugins by app.prefs.autoUpdatePlugins.collectAsState()
+    val updateState by app.updates.state.collectAsState()
+
+    PluginAutoUpdateBanner(
+        autoUpdateOn = autoUpdatePlugins,
+        checking = updateState.pluginChecking,
+        updatingAll = updateState.pluginUpdatingAll,
+        done = updateState.pluginUpdateDone,
+        total = updateState.pluginUpdateTotal,
+        pendingCount = updateState.pendingPluginCount,
+        recentUpdatedCount = updateState.recentAutoUpdated.size,
+        enabled = gatewayReady,
+        onToggleAuto = { nextOn -> app.updates.setAutoUpdatePlugins(nextOn) },
+        onCheckNow = {
+            scope.launch {
+                val autoOn = app.prefs.autoUpdatePlugins.value
+                app.updates.checkPluginUpdatesNow(autoApplyIfEnabled = autoOn)
+                    .onSuccess { n ->
+                        val msg = when {
+                            n == 0 -> "所有已装插件均为最新版"
+                            autoOn -> "发现 $n 个更新，已自动升级"
+                            else -> "发现 $n 个插件有新版本"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        onPluginsChanged()
+                    }
+                    .onFailure { Toast.makeText(context, "检查更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+            }
+        },
+        onUpdateAll = {
+            scope.launch {
+                app.updates.updateAllPluginsNow(silent = false)
+                    .onSuccess { n ->
+                        Toast.makeText(context, "已完成 $n 个插件更新", Toast.LENGTH_SHORT).show()
+                        onPluginsChanged()
+                    }
+                    .onFailure { Toast.makeText(context, "批量更新失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+            }
+        },
+    )
+}
+
+@Composable
 private fun PluginAutoUpdateBanner(
     autoUpdateOn: Boolean,
     checking: Boolean,
@@ -2678,7 +2731,15 @@ private fun PluginAutoUpdateBanner(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            enabled = !updatingAll,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onToggleAuto(!autoUpdateOn) },
+                ) {
                     Text(
                         text = when {
                             updatingAll -> "正在批量更新插件…"
@@ -2741,7 +2802,7 @@ private fun PluginAutoUpdateBanner(
                 Switch(
                     checked = autoUpdateOn,
                     onCheckedChange = onToggleAuto,
-                    enabled = enabled && !updatingAll,
+                    enabled = !updatingAll,
                     colors = magpieSwitchColors(),
                 )
             }

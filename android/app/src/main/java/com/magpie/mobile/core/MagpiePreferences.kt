@@ -126,13 +126,13 @@ class MagpiePreferences(context: Context) {
     }
 
     fun setAutoCheckAppUpdate(on: Boolean) {
-        sp.edit().putBoolean(KEY_AUTO_CHECK_APP_UPDATE, on).apply()
         _autoCheckAppUpdate.value = on
+        sp.edit().putBoolean(KEY_AUTO_CHECK_APP_UPDATE, on).apply()
     }
 
     fun setAutoUpdatePlugins(on: Boolean) {
-        sp.edit().putBoolean(KEY_AUTO_UPDATE_PLUGINS, on).apply()
         _autoUpdatePlugins.value = on
+        sp.edit().putBoolean(KEY_AUTO_UPDATE_PLUGINS, on).apply()
     }
 
     fun setUpdateIntervalHours(hours: Int) {
