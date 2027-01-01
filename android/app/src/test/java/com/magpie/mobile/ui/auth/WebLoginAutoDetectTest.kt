@@ -90,6 +90,91 @@ class WebLoginAutoDetectTest {
         assertEquals("https://example.com/keys", fallback?.loginUrl)
 
         assertTrue(PluginWebLoginCatalog.looksLikeWebCredentialPrompt("cookie", "Paste browser cookie"))
+        assertTrue(PluginWebLoginCatalog.looksLikeWebCredentialPrompt("", "在 DevTools Network 请求标头里找到 Cookie"))
         assertFalse(PluginWebLoginCatalog.looksLikeWebCredentialPrompt("region", "Select region"))
+    }
+
+    @Test
+    fun baiduDuMateProfileAndAutoCaptureRulesMatchAllPluginVariants() {
+        val byPid = PluginWebLoginCatalog.find(pid = "dumate")
+        assertNotNull(byPid)
+        assertTrue(byPid!!.anyRequiredCookieKeys.contains("bce-sessionid"))
+        assertTrue(byPid.anyRequiredCookieKeys.contains("bce-long-term-sessionid"))
+        assertTrue(byPid.preferredCookieKeys.contains("bce-user-info"))
+        assertTrue(byPid.cookieDomains.contains("https://console.bce.baidu.com/"))
+        assertTrue(byPid.cookieDomains.contains("https://www.dumate.cn/"))
+
+        val byUrl = PluginWebLoginCatalog.find(
+            pid = "custom-fork",
+            signInUrl = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fwww.dumate.cn%2F",
+        )
+        assertNotNull(byUrl)
+        assertEquals(
+            "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fwww.dumate.cn%2F",
+            byUrl?.loginUrl,
+        )
+
+        // Should detect OAuth method:"code" with Cookie instructions as credential capture, NOT pure OAuth
+        assertTrue(
+            PluginWebLoginCatalog.shouldUseCredentialCapture(
+                pasteCode = true,
+                instructions = "在 Request Headers 里找到 Cookie 一行，把整段粘贴到下方",
+                methodLabel = "百度账号浏览器登录",
+                profile = byPid,
+            ),
+        )
+        assertFalse(
+            PluginWebLoginCatalog.shouldUseCredentialCapture(
+                pasteCode = false,
+                instructions = "Sign in in browser",
+                profile = byPid,
+            ),
+        )
+        assertFalse(
+            PluginWebLoginCatalog.shouldUseCredentialCapture(
+                pasteCode = true,
+                instructions = "Paste the 8-digit authorization code shown on the page",
+                profile = null,
+            ),
+        )
+
+        // Holding off on login.bce.baidu.com until bce-user-info arrives OR redirect to homepage finishes
+        val loginUrl = "https://login.bce.baidu.com/?from=oa_dumate"
+        val homeUrl = "https://console.bce.baidu.com/"
+        val staleBaseline = "BAIDUID=old; bce-sessionid=stale_tok_123"
+        assertFalse(
+            WebCredentialHelper.isCookiePlausible(
+                candidate = staleBaseline,
+                baselineCookie = staleBaseline,
+                anyRequiredKeys = byPid.anyRequiredCookieKeys,
+                preferredKeys = byPid.preferredCookieKeys,
+                currentUrl = loginUrl,
+            ),
+        )
+        // New bce-sessionid written on login host without bce-user-info yet -> wait for redirect
+        assertFalse(
+            WebCredentialHelper.isCookiePlausible(
+                candidate = "BAIDUID=old; bce-sessionid=fresh_tok_456",
+                baselineCookie = staleBaseline,
+                anyRequiredKeys = byPid.anyRequiredCookieKeys,
+                preferredKeys = byPid.preferredCookieKeys,
+                currentUrl = loginUrl,
+            ),
+        )
+        // Once redirected to console.bce.baidu.com homepage -> plausible even with either session cookie
+        assertTrue(
+            WebCredentialHelper.isCookiePlausible(
+                candidate = "BAIDUID=old; bce-long-term-sessionid=fresh_long_789; bce-user-info=\"u:1;role=p\"",
+                baselineCookie = staleBaseline,
+                anyRequiredKeys = byPid.anyRequiredCookieKeys,
+                preferredKeys = byPid.preferredCookieKeys,
+                currentUrl = homeUrl,
+            ),
+        )
+        // Quote-aware parsing preserves semicolons inside quoted cookie values
+        val parsed = WebCredentialHelper.parseCookieMap("bce-sessionid=abc; bce-user-info=\"u:1;role=p\"; BDUSS=xyz==")
+        assertEquals("abc", parsed["bce-sessionid"])
+        assertEquals("\"u:1;role=p\"", parsed["bce-user-info"])
+        assertEquals("xyz==", parsed["BDUSS"])
     }
 }

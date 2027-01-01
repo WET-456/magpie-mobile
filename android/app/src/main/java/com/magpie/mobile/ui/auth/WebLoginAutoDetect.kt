@@ -219,6 +219,10 @@ data class PluginWebLoginProfile(
     val loginUrl: String,
     val cookieDomains: List<String> = emptyList(),
     val requiredCookieKeys: List<String> = emptyList(),
+    /** Passes when ANY one of these cookie keys is present and non-empty (e.g. DuMate `bce-sessionid` / `bce-long-term-sessionid`). */
+    val anyRequiredCookieKeys: List<String> = emptyList(),
+    /** Extra cookies preferred during auto-detect (e.g. `bce-user-info` for DuMate CSRF/check-in) so we wait for redirect off `login.*` to settle. */
+    val preferredCookieKeys: List<String> = emptyList(),
     val localStorageKeys: List<String> = emptyList(),
     val preferWideDesktop: Boolean = false,
 )
@@ -232,16 +236,47 @@ object PluginWebLoginCatalog {
         spec: String = "",
         keysUrl: String = "",
         hintText: String = "",
+        signInUrl: String = "",
     ): PluginWebLoginProfile? {
-        val hay = "$pid $spec $hintText".lowercase()
+        val hay = "$pid $spec $hintText $signInUrl".lowercase()
+        val effectiveSignInUrl = signInUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
         return when {
+            hay.contains("dumate") || hay.contains("百度搭子") || hay.contains("搭子") ||
+                hay.contains("bce.baidu.com") || hay.contains("dumate.cn") ->
+                PluginWebLoginProfile(
+                    loginUrl = effectiveSignInUrl.ifBlank {
+                        "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
+                    },
+                    cookieDomains = listOf(
+                        "https://baidu.com/",
+                        "https://bce.baidu.com/",
+                        "https://dumate.baidu.com/",
+                        "https://www.dumate.cn/",
+                        "https://console.bce.baidu.com/",
+                    ),
+                    anyRequiredCookieKeys = listOf("bce-sessionid", "bce-long-term-sessionid"),
+                    preferredCookieKeys = listOf("bce-user-info"),
+                    preferWideDesktop = false,
+                )
+
+            hay.contains("comate") || hay.contains("文心快码") ->
+                PluginWebLoginProfile(
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://comate.baidu.com/" },
+                    cookieDomains = listOf(
+                        "https://baidu.com/",
+                        "https://bce.baidu.com/",
+                        "https://comate.baidu.com/",
+                    ),
+                    anyRequiredCookieKeys = listOf("bce-sessionid", "BDUSS"),
+                )
+
             hay.contains("qwen-token-plan") || hay.contains("qianwen") || hay.contains("千问") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://bailian.console.aliyun.com/",
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://bailian.console.aliyun.com/" },
                     cookieDomains = listOf(
-                        "https://bailian.console.aliyun.com/",
-                        "https://dashscope.console.aliyun.com/",
                         "https://aliyun.com/",
+                        "https://dashscope.console.aliyun.com/",
+                        "https://bailian.console.aliyun.com/",
                     ),
                     requiredCookieKeys = listOf("login_aliyunid_ticket"),
                     preferWideDesktop = false,
@@ -249,35 +284,35 @@ object PluginWebLoginCatalog {
 
             hay.contains("gemini-web") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://gemini.google.com/app",
-                    cookieDomains = listOf("https://gemini.google.com/", "https://google.com/"),
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://gemini.google.com/app" },
+                    cookieDomains = listOf("https://google.com/", "https://gemini.google.com/"),
                     requiredCookieKeys = listOf("__Secure-1PSID"),
                 )
 
             hay.contains("stepfun") || hay.contains("stepcode") || hay.contains("阶跃") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://platform.stepfun.com/",
-                    cookieDomains = listOf("https://platform.stepfun.com/", "https://stepfun.com/"),
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://platform.stepfun.com/" },
+                    cookieDomains = listOf("https://stepfun.com/", "https://platform.stepfun.com/"),
                 )
 
             hay.contains("kimi") || hay.contains("moonshot") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://kimi.moonshot.cn/",
-                    cookieDomains = listOf("https://kimi.moonshot.cn/", "https://moonshot.cn/"),
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://kimi.moonshot.cn/" },
+                    cookieDomains = listOf("https://moonshot.cn/", "https://kimi.moonshot.cn/"),
                     localStorageKeys = listOf("access_token", "refresh_token"),
                 )
 
             hay.contains("doubao") || hay.contains("豆包") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://www.doubao.com/",
-                    cookieDomains = listOf("https://www.doubao.com/", "https://doubao.com/"),
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://www.doubao.com/" },
+                    cookieDomains = listOf("https://doubao.com/", "https://www.doubao.com/"),
                     requiredCookieKeys = listOf("sessionid"),
                 )
 
             hay.contains("zcode") || hay.contains("bigmodel") || hay.contains("z.ai") ->
                 PluginWebLoginProfile(
-                    loginUrl = "https://open.bigmodel.cn/",
-                    cookieDomains = listOf("https://open.bigmodel.cn/", "https://zchat.z.ai/", "https://z.ai/"),
+                    loginUrl = effectiveSignInUrl.ifBlank { "https://open.bigmodel.cn/" },
+                    cookieDomains = listOf("https://z.ai/", "https://zchat.z.ai/", "https://open.bigmodel.cn/"),
                 )
 
             keysUrl.startsWith("http://") || keysUrl.startsWith("https://") ->
@@ -287,7 +322,7 @@ object PluginWebLoginCatalog {
         }
     }
 
-    /** Returns true if a prompt's key or message looks like it expects a browser Cookie or web token. */
+    /** Returns true if a prompt/instruction looks like it expects a browser Cookie or web token. */
     fun looksLikeWebCredentialPrompt(key: String, message: String): Boolean {
         val hay = "$key $message".lowercase()
         return hay.contains("cookie") ||
@@ -295,7 +330,28 @@ object PluginWebLoginCatalog {
             hay.contains("token") ||
             hay.contains("凭证") ||
             hay.contains("登录态") ||
-            hay.contains("开发者工具")
+            hay.contains("开发者工具") ||
+            hay.contains("devtools") ||
+            hay.contains("request headers") ||
+            hay.contains("请求标头") ||
+            hay.contains("请求头") ||
+            hay.contains("f12") ||
+            hay.contains("bce-sessionid") ||
+            hay.contains("bduss")
+    }
+
+    /**
+     * Returns true when an OAuth `method: "code"` sign-in flow actually expects browser Cookies / web
+     * credentials (such as Baidu DuMate's browser login that redirects straight to the homepage after login).
+     */
+    fun shouldUseCredentialCapture(
+        pasteCode: Boolean,
+        instructions: String,
+        methodLabel: String = "",
+        profile: PluginWebLoginProfile? = null,
+    ): Boolean {
+        if (!pasteCode) return false
+        return looksLikeWebCredentialPrompt("", "$instructions $methodLabel") || profile != null
     }
 }
 
@@ -311,14 +367,33 @@ object WebCredentialHelper {
     )
 
     private val AUTH_COOKIE_KEY_REGEX = Regex(
-        """(session|sessid|sid|token|ticket|auth|jwt|sso|psid|passport|login|skey|uin|uid|userid|credential)""",
+        """(session|sessid|sid|token|ticket|auth|jwt|sso|psid|passport|login|skey|uin|uid|userid|credential|bduss|stoken|wps_sid)""",
         RegexOption.IGNORE_CASE,
     )
+
+    private val LOGIN_HOST_PREFIXES = listOf("login.", "passport.", "accounts.", "sso.", "auth.", "signin.")
 
     fun parseCookieMap(raw: String?): LinkedHashMap<String, String> {
         val out = LinkedHashMap<String, String>()
         if (raw.isNullOrBlank()) return out
-        raw.split(';').forEach { part ->
+        val parts = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        for (ch in raw) {
+            when {
+                ch == '"' -> {
+                    inQuotes = !inQuotes
+                    cur.append(ch)
+                }
+                ch == ';' && !inQuotes -> {
+                    parts.add(cur.toString())
+                    cur.setLength(0)
+                }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) parts.add(cur.toString())
+        parts.forEach { part ->
             val trimmed = part.trim()
             val eq = trimmed.indexOf('=')
             if (eq > 0) {
@@ -340,9 +415,20 @@ object WebCredentialHelper {
         return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
+    internal fun isLikelyLoginPortalUrl(rawUrl: String): Boolean {
+        val host = Regex("""^https?://([^/:?#]+)""", RegexOption.IGNORE_CASE)
+            .find(rawUrl.trim())?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+        if (host.isEmpty()) return false
+        return LOGIN_HOST_PREFIXES.any { host.startsWith(it) }
+    }
+
     /**
      * Cheap pre-check before hitting Go/Bun validation (mirrors YunX `isPlausible`):
      * - If [requiredKeys] are configured, ALL must exist with non-empty values.
+     * - If [anyRequiredKeys] are configured, AT LEAST ONE must exist with a non-empty value.
+     * - If still sitting on a `login.*` / `passport.*` portal host and either [preferredKeys] haven't
+     *   settled yet (e.g. DuMate's `bce-user-info` CSRF cookie) or the cookie hasn't changed from a
+     *   stale [baselineCookie], hold off auto-submit until the portal redirects to the homepage.
      * - Otherwise, at least one newly added/changed cookie must look like a real auth/session key
      *   (never anonymous visitor/analytics/WAF cookies).
      */
@@ -350,13 +436,31 @@ object WebCredentialHelper {
         candidate: String,
         baselineCookie: String,
         requiredKeys: List<String> = emptyList(),
+        anyRequiredKeys: List<String> = emptyList(),
+        preferredKeys: List<String> = emptyList(),
+        currentUrl: String = "",
     ): Boolean {
         val nowMap = parseCookieMap(candidate)
         if (nowMap.isEmpty()) return false
-        if (requiredKeys.isNotEmpty()) {
-            return requiredKeys.all { req ->
-                nowMap.entries.any { (k, v) -> k.equals(req, ignoreCase = true) && v.isNotBlank() }
+        fun hasKey(key: String): Boolean =
+            nowMap.entries.any { (k, v) -> k.equals(key, ignoreCase = true) && v.isNotBlank() }
+
+        val hasStrictCriteria = requiredKeys.isNotEmpty() || anyRequiredKeys.isNotEmpty()
+        if (hasStrictCriteria) {
+            val allOk = requiredKeys.all(::hasKey)
+            val anyOk = anyRequiredKeys.isEmpty() || anyRequiredKeys.any(::hasKey)
+            if (!allOk || !anyOk) return false
+            if (currentUrl.isNotBlank() && isLikelyLoginPortalUrl(currentUrl)) {
+                val baseMap = parseCookieMap(baselineCookie)
+                val anyStrictChanged = (requiredKeys + anyRequiredKeys).any { req ->
+                    val curVal = nowMap.entries.firstOrNull { it.key.equals(req, ignoreCase = true) }?.value
+                    val oldVal = baseMap.entries.firstOrNull { it.key.equals(req, ignoreCase = true) }?.value
+                    !curVal.isNullOrBlank() && curVal != oldVal
+                }
+                if (!anyStrictChanged) return false
+                if (preferredKeys.isNotEmpty() && !preferredKeys.all(::hasKey)) return false
             }
+            return true
         }
         if (candidate.length < 24) return false
         val baseMap = parseCookieMap(baselineCookie)

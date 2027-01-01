@@ -98,9 +98,15 @@ enum class AuthBrowserMode {
     /** OAuth / device-code / loopback / server-polling plugins (ZCode, WorkBuddy, Cursor, Kiro, Devin, etc.). */
     OAUTH_AUTO,
 
-    /** Web cookie or localStorage token plugins (Qwen Token Plan Cookie, Gemini Web, StepFun, etc.). */
+    /** Web cookie or localStorage token plugins (Baidu DuMate, Qwen Token Plan Cookie, Gemini Web, StepFun, etc.). */
     CREDENTIAL_AUTO_CAPTURE,
 }
+
+/** Result of submitting or polling a captured browser credential / OAuth session. */
+data class CredentialSubmitResult(
+    val ok: Boolean,
+    val message: String = "",
+)
 
 /**
  * YunX-grade full-screen Desktop-UA Auth Browser:
@@ -127,9 +133,15 @@ fun DesktopAuthBrowserDialog(
     onCallbackCaptured: ((String) -> Unit)? = null,
     /**
      * For [AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE]: validates and submits the captured credential
-     * directly to Magpie Go/Bun. Returning `true` triggers automatic completion & closes the browser.
+     * directly to Magpie Go/Bun. Returning `ok = true` triggers automatic completion & closes the browser.
      */
-    onAutoValidateCredential: (suspend (String) -> Boolean)? = null,
+    onAutoValidateCredential: (suspend (String) -> CredentialSubmitResult)? = null,
+    /**
+     * Optional manual fallback action for [AuthBrowserMode.OAUTH_AUTO] (e.g. plugins that land directly
+     * on a portal homepage without a visible "Authorized" banner): receives `(currentUrl, sampledCredential)`
+     * and returns whether login succeeded or a user-facing hint/error message.
+     */
+    onManualCaptureAction: (suspend (currentUrl: String, sampledCredential: String) -> CredentialSubmitResult)? = null,
     onCredentialAccepted: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -146,18 +158,19 @@ fun DesktopAuthBrowserDialog(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var callbackReceivedHint by remember(url) { mutableStateOf(false) }
 
-    // Credential auto-detect state (YunX rememberWebLoginAutoDetect)
+    // Credential auto-detect & manual feedback state
     var baselineCookie by remember(url) { mutableStateOf<String?>(null) }
     var validatingCredential by remember { mutableStateOf(false) }
     var manualSaving by remember { mutableStateOf(false) }
+    var manualFeedback by remember(url) { mutableStateOf<String?>(null) }
 
     fun collectMergedCookies(): String {
         val cm = CookieManager.getInstance()
         cm.flush()
         val urls = buildList {
-            if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) add(currentUrl)
-            if (url.startsWith("http://") || url.startsWith("https://")) add(url)
             profile?.cookieDomains?.forEach { add(it) }
+            if (url.startsWith("http://") || url.startsWith("https://")) add(url)
+            if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) add(currentUrl)
         }.distinct()
         return WebCredentialHelper.mergeCookieStrings(urls.map { cm.getCookie(it) })
     }
@@ -185,7 +198,7 @@ fun DesktopAuthBrowserDialog(
         )
     }
 
-    // YunX-style unconditional auto-detect polling for Cookie/Token plugins
+    // YunX-style automatic polling for Cookie/Token plugins
     rememberWebLoginAutoDetect(
         enabled = autoDetectEnabled && mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && onAutoValidateCredential != null,
         sampleCredential = { sampleCredential() },
@@ -197,10 +210,13 @@ fun DesktopAuthBrowserDialog(
                     candidate = candidate,
                     baselineCookie = baselineCookie.orEmpty(),
                     requiredKeys = profile?.requiredCookieKeys.orEmpty(),
+                    anyRequiredKeys = profile?.anyRequiredCookieKeys.orEmpty(),
+                    preferredKeys = profile?.preferredCookieKeys.orEmpty(),
+                    currentUrl = currentUrl,
                 )
             }
         },
-        validateAndSave = { cred -> onAutoValidateCredential?.invoke(cred) == true },
+        validateAndSave = { cred -> onAutoValidateCredential?.invoke(cred)?.ok == true },
         isPaused = { manualSaving || validatingCredential || baselineCookie == null },
         onInFlightChange = { validatingCredential = it },
         onAutoSaved = { cred ->
@@ -430,6 +446,34 @@ fun DesktopAuthBrowserDialog(
                             .imePadding(),
                     ) {
                         HorizontalDivider(color = c.line2, thickness = 0.7.dp)
+                        manualFeedback?.takeIf { it.isNotBlank() }?.let { feedback ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(c.amberSoft)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = feedback,
+                                    color = c.amber,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.5.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "关闭提示",
+                                    tint = c.amber,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { manualFeedback = null },
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -454,6 +498,7 @@ fun DesktopAuthBrowserDialog(
                                     cm.removeAllCookies {
                                         cm.flush()
                                         baselineCookie = ""
+                                        manualFeedback = null
                                         Toast.makeText(context, "已清空登录态，可切换其他账号", Toast.LENGTH_SHORT).show()
                                         webViewRef?.reload()
                                     }
@@ -470,7 +515,7 @@ fun DesktopAuthBrowserDialog(
 
                             Spacer(Modifier.width(4.dp))
 
-                            // Live auto-detection status indicator (replaces confusing manual cookie CTA for OAuth!)
+                            // Live auto-detection status indicator
                             Row(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -491,7 +536,7 @@ fun DesktopAuthBrowserDialog(
                                     validatingCredential || manualSaving -> {
                                         CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(14.dp))
                                         Text(
-                                            text = "检测到登录态，自动校验中…",
+                                            text = if (manualSaving) "正在手动获取并校验…" else "检测到登录态，自动校验中…",
                                             color = c.accent,
                                             fontSize = 12.sp,
                                             maxLines = 1,
@@ -513,9 +558,9 @@ fun DesktopAuthBrowserDialog(
                                         Text(
                                             text = oauthStatusText.ifBlank {
                                                 when {
-                                                    mode == AuthBrowserMode.OAUTH_AUTO -> "登录后将自动完成，无需手动点击"
-                                                    autoDetectEnabled -> "登录后将自动抓取凭证并保存"
-                                                    else -> "完成登录后点右侧「立即保存」"
+                                                    mode == AuthBrowserMode.OAUTH_AUTO -> "自动监测中，进主页可点右侧获取"
+                                                    autoDetectEnabled -> "自动抓态中，也可点右侧手动获取"
+                                                    else -> "完成登录后点右侧「获取登录态」"
                                                 }
                                             },
                                             color = c.muted,
@@ -527,26 +572,48 @@ fun DesktopAuthBrowserDialog(
                                 }
                             }
 
-                            // Compact manual fallback ONLY when in credential-capture mode (same pattern as YunX top-bar Save)
-                            if (mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
+                            // Always-available manual capture fallback for portals that redirect straight to homepage
+                            if (!oauthDone) {
                                 Button(
                                     onClick = {
                                         scope.launch {
                                             manualSaving = true
+                                            manualFeedback = null
                                             val cred = sampleCredential()
-                                            if (cred.isBlank()) {
-                                                Toast.makeText(context, "暂未检测到有效登录态，请先完成登录", Toast.LENGTH_SHORT).show()
-                                            } else if (onAutoValidateCredential != null) {
-                                                val ok = runCatching { onAutoValidateCredential(cred) }.getOrDefault(false)
-                                                if (ok) {
-                                                    Toast.makeText(context, "登录态已保存", Toast.LENGTH_SHORT).show()
-                                                    onCredentialAccepted?.invoke(cred)
-                                                    onDismiss()
+                                            if (mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
+                                                if (cred.isBlank()) {
+                                                    manualFeedback = "暂未检测到页面登录态，请先完成登录进入主页后再点「获取登录态」"
+                                                } else if (onAutoValidateCredential != null) {
+                                                    val res = runCatching { onAutoValidateCredential(cred) }
+                                                        .getOrElse { CredentialSubmitResult(false, it.message ?: "提交失败") }
+                                                    if (res.ok) {
+                                                        Toast.makeText(context, res.message.ifBlank { "登录态已获取并保存" }, Toast.LENGTH_SHORT).show()
+                                                        onCredentialAccepted?.invoke(cred)
+                                                        onDismiss()
+                                                    } else {
+                                                        manualFeedback = res.message.ifBlank { "凭证尚未通过校验，请确认已完成登录并进入主页后重试" }
+                                                    }
                                                 } else {
-                                                    Toast.makeText(context, "凭证尚未通过校验，请确认页面已完成登录", Toast.LENGTH_SHORT).show()
+                                                    copyToClipboard(context, "Login Credential", cred, "已复制登录态 Cookie")
                                                 }
                                             } else {
-                                                copyToClipboard(context, "Login Credential", cred, "已复制登录态 Cookie")
+                                                onFastPollNeeded?.invoke()
+                                                if (onManualCaptureAction != null) {
+                                                    val res = runCatching { onManualCaptureAction(currentUrl, cred) }
+                                                        .getOrElse { CredentialSubmitResult(false, it.message ?: "手动获取失败") }
+                                                    if (res.ok) {
+                                                        Toast.makeText(context, res.message.ifBlank { "已获取登录态并完成授权" }, Toast.LENGTH_SHORT).show()
+                                                        onCredentialAccepted?.invoke(cred)
+                                                        onDismiss()
+                                                    } else if (res.message.isNotBlank()) {
+                                                        manualFeedback = res.message
+                                                    }
+                                                } else if (cred.isNotBlank()) {
+                                                    copyToClipboard(context, "Login Credential", cred, "已复制当前页面登录态 Cookie")
+                                                    manualFeedback = "已复制当前页面 Cookie（含 HttpOnly）到剪贴板"
+                                                } else {
+                                                    manualFeedback = "暂未检测到可用登录态，请先在页面完成登录"
+                                                }
                                             }
                                             manualSaving = false
                                         }
@@ -554,10 +621,18 @@ fun DesktopAuthBrowserDialog(
                                     enabled = !manualSaving && !validatingCredential,
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.height(34.dp),
                                 ) {
-                                    Text("立即保存", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = when {
+                                            manualSaving -> "获取中"
+                                            mode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE -> "获取登录态"
+                                            else -> "手动获取"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
                                 }
                             }
                         }
@@ -640,6 +715,7 @@ fun DesktopAuthBrowserDialog(
                                     override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
                                         if (!pageUrl.isNullOrBlank()) {
                                             currentUrl = pageUrl
+                                            manualFeedback = null
                                         }
                                     }
 

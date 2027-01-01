@@ -144,15 +144,17 @@ fun UnifiedSignInSheet(
     var browserMode by remember { mutableStateOf(AuthBrowserMode.OAUTH_AUTO) }
     var fastPollTick by remember { mutableIntStateOf(0) }
     var customBrowserInput by remember { mutableStateOf("") }
+    var submittingCredential by remember { mutableStateOf(false) }
 
-    val webLoginProfile = remember(chosenSub, activePrompt) {
+    val webLoginProfile = remember(chosenSub, activePrompt, signInState?.url, signInState?.instructions) {
         val sub = chosenSub
         if (sub != null) {
             PluginWebLoginCatalog.find(
                 pid = sub.pid,
                 spec = sub.owningSpec,
                 keysUrl = sub.keysUrl,
-                hintText = "${sub.name} ${activePrompt?.message.orEmpty()}",
+                hintText = "${sub.name} ${activePrompt?.message.orEmpty()} ${signInState?.instructions.orEmpty()}",
+                signInUrl = signInState?.url.orEmpty(),
             )
         } else null
     }
@@ -346,6 +348,10 @@ fun UnifiedSignInSheet(
                 break
             }
             if (polled.state == "failed" || polled.state == "canceled") {
+                // While credential capture browser is open & retrying one-shot pasteCode sessions, let the retry flow handle it.
+                if (submittingCredential || (browserUrl != null && browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE)) {
+                    break
+                }
                 if (polled.error.isNotBlank()) errorMsg = polled.error
                 break
             }
@@ -414,14 +420,38 @@ fun UnifiedSignInSheet(
             }
 
             if (!errorMsg.isNullOrBlank()) {
-                Box(
+                val errText = errorMsg.orEmpty()
+                val isDesktopCdpFailure = errText.contains("Chromium", ignoreCase = true) ||
+                    errText.contains("remote-debugging-port", ignoreCase = true) ||
+                    errText.contains("受控浏览器")
+                val fallbackManualMethod = if (isDesktopCdpFailure && chosenSub != null) {
+                    MobileSignInFilter.filterMethods(chosenSub!!.methods).firstOrNull { (idx, m) ->
+                        idx != pickedMethod && PluginWebLoginCatalog.looksLikeWebCredentialPrompt(m.type, m.label)
+                    }
+                } else null
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.redSoft)
                         .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(errorMsg.orEmpty(), color = c.red, fontSize = 12.5.sp)
+                    Text(errText, color = c.red, fontSize = 12.5.sp)
+                    if (fallbackManualMethod != null && chosenSub != null) {
+                        val sub = chosenSub!!
+                        MagpieActionButton(
+                            label = "改用内置桌面浏览器登录（${fallbackManualMethod.method.label.ifBlank { "Cookie 模式" }}）",
+                            icon = Icons.Outlined.DesktopWindows,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                pickedMethod = fallbackManualMethod.originalIndex
+                                signInState = null
+                                errorMsg = null
+                                advancePluginMethod(sub, fallbackManualMethod.originalIndex, emptyMap())
+                            },
+                        )
+                    }
                 }
             }
 
@@ -743,18 +773,36 @@ fun UnifiedSignInSheet(
                             }
                         }
 
-                        if (st.url.isNotBlank()) {
+                        val pickedMethodLabel = chosenSub?.methods?.getOrNull(pickedMethod)?.label.orEmpty()
+                        val signInCapturesCredential = PluginWebLoginCatalog.shouldUseCredentialCapture(
+                            pasteCode = st.pasteCode,
+                            instructions = st.instructions,
+                            methodLabel = pickedMethodLabel,
+                            profile = webLoginProfile,
+                        )
+                        val effectiveBrowserUrl = st.url.ifBlank {
+                            if (signInCapturesCredential) webLoginProfile?.loginUrl.orEmpty() else ""
+                        }
+                        if (effectiveBrowserUrl.isNotBlank()) {
                             MagpieActionButton(
-                                label = "使用内置桌面 UA 浏览器登录（自动完成）",
+                                label = if (signInCapturesCredential) {
+                                    "使用内置桌面 UA 浏览器登录（自动 / 手动获取）"
+                                } else {
+                                    "使用内置桌面 UA 浏览器登录"
+                                },
                                 icon = Icons.Outlined.DesktopWindows,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    browserMode = AuthBrowserMode.OAUTH_AUTO
-                                    browserUrl = st.url
+                                    browserMode = if (signInCapturesCredential) {
+                                        AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE
+                                    } else {
+                                        AuthBrowserMode.OAUTH_AUTO
+                                    }
+                                    browserUrl = effectiveBrowserUrl
                                 },
                             )
                             OutlinedButton(
-                                onClick = { openExternalAuthBrowser(context, st.url) },
+                                onClick = { openExternalAuthBrowser(context, effectiveBrowserUrl) },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -806,23 +854,133 @@ fun UnifiedSignInSheet(
         }
     }
 
+    // Helper to submit captured Cookie/token to Go/Bun with automatic one-shot pasteCode session recovery
+    suspend fun submitCapturedCredential(credential: String): CredentialSubmitResult {
+        val currentSub = chosenSub
+        val currentPrompt = activePrompt
+        submittingCredential = true
+        try {
+            return when {
+                currentPrompt != null && currentSub != null -> {
+                    val r = safeSuspendCatching {
+                        app.api.promptPluginSignIn(currentSub.pid, pickedMethod, promptInputs, currentPrompt.key, credential)
+                    }.getOrElse { return CredentialSubmitResult(false, it.message ?: "提交凭证失败") }
+                    if (r.error.isNotBlank()) {
+                        CredentialSubmitResult(false, r.error)
+                    } else if (r.prompt != null) {
+                        promptInputs = r.inputs
+                        activePrompt = r.prompt
+                        promptValue = ""
+                        CredentialSubmitResult(true, "已获取凭证，请继续下一步")
+                    } else {
+                        promptInputs = r.inputs
+                        val methodMeta = currentSub.methods.getOrNull(pickedMethod)
+                        if (methodMeta?.type.equals("api", ignoreCase = true)) {
+                            safeSuspendCatching {
+                                app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs, "")
+                            }.fold(
+                                onSuccess = {
+                                    activePrompt = null
+                                    CredentialSubmitResult(true, "登录成功")
+                                },
+                                onFailure = { CredentialSubmitResult(false, it.message ?: "凭证校验失败") },
+                            )
+                        } else {
+                            val st = safeSuspendCatching {
+                                app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs)
+                            }.getOrElse { return CredentialSubmitResult(false, it.message ?: "发起校验失败") }
+                            signInState = st
+                            if (st.state == "done") {
+                                activePrompt = null
+                                CredentialSubmitResult(true, "登录成功")
+                            } else if (st.pasteCode && st.id.isNotBlank()) {
+                                // Some plugins (e.g. magpie-dumate-plus) ask cookie in prompts AND still use method:"code" callback
+                                safeSuspendCatching { app.api.submitSignInCallback(st.id, credential) }.fold(
+                                    onSuccess = {
+                                        activePrompt = null
+                                        signInState = st.copy(state = "done")
+                                        CredentialSubmitResult(true, "登录成功")
+                                    },
+                                    onFailure = { err ->
+                                        // Clear transient failed signInState and keep prompt active so user can retry cleanly
+                                        signInState = null
+                                        CredentialSubmitResult(false, err.message ?: "Cookie 校验失败")
+                                    },
+                                )
+                            } else {
+                                CredentialSubmitResult(false, st.error.ifBlank { "等待授权确认" })
+                            }
+                        }
+                    }
+                }
+                askKeyMode && currentSub != null -> {
+                    safeSuspendCatching {
+                        app.api.startPluginSignIn(currentSub.pid, pickedMethod, promptInputs, credential)
+                    }.fold(
+                        onSuccess = {
+                            askKeyMode = false
+                            CredentialSubmitResult(true, "登录成功")
+                        },
+                        onFailure = { CredentialSubmitResult(false, it.message ?: "凭证校验失败") },
+                    )
+                }
+                signInState != null -> {
+                    var liveSt = signInState!!
+                    if (liveSt.state != "waiting" || liveSt.id.isBlank()) {
+                        liveSt = when (target) {
+                            is SignInTarget.Builtin -> safeSuspendCatching { app.api.startSignIn(target.id) }.getOrNull()
+                            else -> if (currentSub != null && pickedMethod >= 0) {
+                                safeSuspendCatching {
+                                    app.api.startPluginSignIn(currentSub.pid, pickedMethod, promptInputs)
+                                }.getOrNull()
+                            } else null
+                        } ?: return CredentialSubmitResult(false, "登录会话已结束，请关闭后重新发起登录")
+                        signInState = liveSt
+                    }
+                    safeSuspendCatching { app.api.submitSignInCallback(liveSt.id, credential) }.fold(
+                        onSuccess = {
+                            signInState = liveSt.copy(state = "done")
+                            errorMsg = null
+                            CredentialSubmitResult(true, "登录成功")
+                        },
+                        onFailure = { err ->
+                            // Go's pluginCode() consumes the one-shot session on failure; silently renew so user can retry in-place
+                            if (currentSub != null && pickedMethod >= 0) {
+                                val renewed = safeSuspendCatching {
+                                    app.api.startPluginSignIn(currentSub.pid, pickedMethod, promptInputs)
+                                }.getOrNull()
+                                if (renewed != null) signInState = renewed
+                            }
+                            CredentialSubmitResult(false, err.message ?: "凭证校验失败，请确认页面已完成登录")
+                        },
+                    )
+                }
+                else -> CredentialSubmitResult(false, "当前会话不支持直接提交凭证")
+            }
+        } finally {
+            submittingCredential = false
+        }
+    }
+
     // YunX-grade in-app Desktop-UA Auth Browser overlay
     browserUrl?.let { targetUrl ->
-        val currentSub = chosenSub
         val currentPrompt = activePrompt
         val hasStrictAuthProfile = webLoginProfile != null && (
             webLoginProfile.requiredCookieKeys.isNotEmpty() ||
+                webLoginProfile.anyRequiredCookieKeys.isNotEmpty() ||
                 webLoginProfile.localStorageKeys.isNotEmpty()
             )
         DesktopAuthBrowserDialog(
             url = targetUrl,
             title = displayName,
             mode = browserMode,
-            autoDetectEnabled = currentPrompt != null || hasStrictAuthProfile,
+            autoDetectEnabled = currentPrompt != null || hasStrictAuthProfile ||
+                (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && signInState?.pasteCode == true),
             profile = webLoginProfile,
-            oauthStatusText = when (signInState?.state) {
-                "waiting" -> "登录后将自动同步授权，无需手动点击"
-                "done" -> "授权成功！"
+            oauthStatusText = when {
+                signInState?.state == "done" -> "授权成功！"
+                browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE -> ""
+                signInState?.state == "waiting" -> "自动监测中，进主页可点右侧手动获取"
                 else -> ""
             },
             oauthDone = signInState?.state == "done",
@@ -837,52 +995,51 @@ fun UnifiedSignInSheet(
                 }
                 callbackInput = cbUrl
             },
-            onAutoValidateCredential = if (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE && currentSub != null) {
-                { credential ->
-                    when {
-                        currentPrompt != null -> {
-                            val r = runCatching {
-                                app.api.promptPluginSignIn(currentSub.pid, pickedMethod, promptInputs, currentPrompt.key, credential)
-                            }.getOrNull()
-                            if (r == null || r.error.isNotBlank()) {
-                                false
-                            } else if (r.prompt != null) {
-                                promptInputs = r.inputs
-                                activePrompt = r.prompt
-                                promptValue = ""
-                                true
-                            } else {
-                                promptInputs = r.inputs
-                                val methodMeta = currentSub.methods.getOrNull(pickedMethod)
-                                if (methodMeta?.type.equals("api", ignoreCase = true)) {
-                                    val ok = runCatching {
-                                        app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs, "")
-                                    }.isSuccess
-                                    if (ok) activePrompt = null
-                                    ok
-                                } else {
-                                    val st = runCatching {
-                                        app.api.startPluginSignIn(currentSub.pid, pickedMethod, r.inputs)
-                                    }.getOrNull()
-                                    if (st != null) {
-                                        activePrompt = null
-                                        signInState = st
-                                        st.state == "done"
-                                    } else false
-                                }
-                            }
+            onAutoValidateCredential = if (browserMode == AuthBrowserMode.CREDENTIAL_AUTO_CAPTURE) {
+                { credential -> submitCapturedCredential(credential) }
+            } else null,
+            onManualCaptureAction = { curUrl, sampledCred ->
+                val st = signInState
+                // 1. Check whether backend OAuth session has already completed
+                if (st != null && st.id.isNotBlank()) {
+                    val polled = safeSuspendCatching { app.api.pollSignIn(st.id) }.getOrNull()
+                    if (polled != null) {
+                        signInState = polled
+                        if (polled.state == "done") {
+                            return@DesktopAuthBrowserDialog CredentialSubmitResult(true, "登录成功：${polled.user.ifBlank { displayName }}")
                         }
-                        askKeyMode -> {
-                            val ok = runCatching {
-                                app.api.startPluginSignIn(currentSub.pid, pickedMethod, promptInputs, credential)
-                            }.isSuccess
-                            if (ok) askKeyMode = false
-                            ok
-                        }
-                        else -> false
                     }
                 }
-            } else null,
+                // 2. Submit callback URL (for pasteCallback) or captured Cookie/code (for pasteCode / pasteKey)
+                if (st != null && (st.pasteCallback || st.pasteCode || st.pasteKey)) {
+                    val looksLikeOAuthCb = curUrl.contains("code=", ignoreCase = true) ||
+                        curUrl.contains("token=", ignoreCase = true) ||
+                        curUrl.startsWith("http://127.0.0.1") ||
+                        curUrl.startsWith("http://localhost")
+                    val payload = when {
+                        looksLikeOAuthCb && (st.pasteCallback || st.pasteCode) -> curUrl
+                        (st.pasteCode || st.pasteKey) && sampledCred.isNotBlank() -> sampledCred
+                        else -> ""
+                    }
+                    if (payload.isNotBlank()) {
+                        return@DesktopAuthBrowserDialog submitCapturedCredential(payload)
+                    }
+                }
+                // 3. Fallback for pure server-polling / callback-waiting OAuth flows
+                if (st != null && st.pasteCallback && !st.pasteCode) {
+                    CredentialSubmitResult(false, "服务端仍在等待登录回调，请先在页面完成登录授权后再试")
+                } else if (sampledCred.isNotBlank()) {
+                    val count = WebCredentialHelper.parseCookieMap(sampledCred).size
+                    copyToClipboard(context, "Login Credential", sampledCred, "已复制当前页面登录态 Cookie")
+                    callbackInput = sampledCred
+                    CredentialSubmitResult(
+                        false,
+                        "服务端仍在等待授权；已抓取并复制当前页面登录态（${if (count > 0) "共 $count 项 Cookie，含 HttpOnly" else "凭证"}）",
+                    )
+                } else {
+                    CredentialSubmitResult(false, "暂未检测到授权完成或可用登录态，请先在页面完成登录后重试")
+                }
+            },
             onCredentialAccepted = {
                 if (activePrompt == null) {
                     onDone()
